@@ -324,6 +324,11 @@ head-piece-tracks = Треки
 head-piece-time = Час
 head-piece-spacer = Проміжок
 head-piece-divider = Роздільник
+piece-length-stretch = Розтягнутий
+piece-length-small = Малий
+piece-length-medium = Середній
+piece-length-large = Великий
+piece-length-bar = Риска
 head-piece-art = Обкладинка
 head-unknown = Невідомо
 status-item-count = Кількість
@@ -685,7 +690,7 @@ library-group-search-results = Групувати результати пошу�
 library-compact-plays = Компактні прослуховування
     .description = Стовпець прослуховувань як маленьке число з рискою поруч
 library-line-height = Висота рядка
-    .description = Один рядок заголовка; блоки беруть стільки рядків, скільки треба, незалежно від рядків треків
+    .description = Один рядок заголовка; блок і його обкладинка ростуть разом із ним, незалежно від рядків треків
 library-text-size = Розмір тексту
     .description = Текст рядків заголовка, незалежно від висоти рядка, тож обкладинка росте сама
 library-flush-background = Урівень із тлом
@@ -703,13 +708,13 @@ library-stripes = Смуги через рядок
     .description = Тонувати кожен другий рядок треку, щоб довгий список читався
 library-row-borders = Лінії рядків
     .description = Волосяна лінія під кожним рядком треку
-library-art-description = Плитка розгорнутих заголовків: обкладинка, портрет виконавця або обличчя жанру
+library-art-description = Плитка розгорнутих заголовків: обкладинка, портрет виконавця або обличчя жанру. Вона заввишки із заголовок, тож її розмір задають рядки заголовка на сторінці Розкладка та висота рядка
 library-art-rounding = Заокруглення обкладинки
     .description = Заокруглити кути обкладинки
 library-art-position = Розташування обкладинки
     .description = З якого боку блока розміщується плитка розгорнутих заголовків
 library-art-margin = Відступ обкладинки
-    .description = Втиснути плитку всередину блока; вона зменшується, щоб лишитися квадратом
+    .description = Втиснути плитку заввишки з рядки заголовка; їхню висоту задає висота рядка
 library-circular-portraits = Круглі портрети
     .description = При групуванні за виконавцем заокруглювати плитки до повного кола стіни, а не за регулятором заокруглення
 library-genre-face = Обличчя жанру
@@ -742,6 +747,8 @@ stations-empty = Знайдіть станцію в каталозі або ве
 stations-on-air = В ефірі
 stations-clocks = Час на цьому треку і на цій станції
 stations-homepage = Відкрити сайт
+stations-copy-url = Копіювати URL потоку
+stations-copy-url-count = Копіювати URL потоків: { $count }
 
 ## Station directory
 
@@ -1033,6 +1040,7 @@ settings-audio-transport = Керування
 ## Settings: integrations
 settings-integrations-discord-enable = Увімкнути Rich Presence
     .description = Показувати активність rox у Discord, коли грає музика
+settings-integrations-discord-art-intro = Discord не може показувати зображення з цього комп'ютера, тому обкладинку картки шукають у мережі за тегами треку, через сервіси в розділі Постачальники, Обкладинки. Вона може відрізнятися від обкладинки в rox. Якщо близького збігу немає або всі сервіси вимкнено, картка показує значок rox
 settings-integrations-discord-first-line = Перший рядок
     .description = Перший рядок картки, під rox, і те, що список учасників повторює за замовчуванням
 settings-integrations-discord-hover-line = Підказка обкладинки
@@ -1225,6 +1233,8 @@ settings-library-write-stored = Записати збережене у файл�
     .description = Три налаштування збереження діють лише на наступний запис, тож усе, збережене до того, як котресь перемкнули на Теги, лишається тільки в rox. Це записує тексти пісень, підсилення, описи й темп, які rox уже тримає, у самі файли, щоб їх бачив інший програвач, який читає цю теку. Нічого не перераховується
 settings-show-readings = Показувати читання
     .description = Ставити латинське читання після імені, записаного письмом, яке ця абетка не прочитає: 秋ノ風 (Aki no kaze). Читання береться з імені для сортування, яке значення вже має, тож імʼя без нього нічого не показує, а латинське імʼя читання не отримує
+settings-track-leading-zero = Початковий нуль у номерах треків
+    .description = Писати 01 там, де в тезі стоїть 1: у стовпці # бібліотеки, у «Про трек» і скрізь, де показано номер треку
 
 ## Settings: MCP
 settings-mcp-client-config = Конфіг клієнта
@@ -2310,6 +2320,14 @@ keymap-rename-track = Перейменувати трек
     .description = Редагує назву треку, вибраного останнім у будь-якому списку
 keymap-trash-selection = Перенести вибране у смітник
     .description = Запитує, чи перенести в системний смітник файли треків, вибраних останніми в будь-якому списку
+keymap-edit-tags = Редагувати теги
+    .description = Відкриває редактор тегів для треків, вибраних останніми в будь-якому списку
+keymap-play-next = Відтворити наступним
+    .description = Ставить треки, вибрані останніми в будь-якому списку, одразу після того, що грає
+keymap-add-to-queue = Додати в чергу
+    .description = Ставить треки, вибрані останніми в будь-якому списку, за тими, що вже чекають
+keymap-jump-to-playing = Перейти до того, що грає
+    .description = Прокручує до треку, що грає. Переходить активна панель, якщо може, інакше всі панелі вікна
 keymap-volume-up = Гучніше
     .description = Підвищує гучність на один крок
 keymap-volume-down = Тихіше
@@ -2826,9 +2844,11 @@ cover-spin-ramp = Розгін
     .description = Скільки диску треба, щоб набрати повну швидкість і щоб зупинитися
 cover-spin-speed = Швидкість обертання
     .description = Повна швидкість, обертів на хвилину
-cover-stretch = Розтягнути
-    .description = Заповнити панель, не зважаючи на співвідношення сторін зображення
-cover-stretch-to-fill = Розтягнути на всю
+cover-fit = Масштабування
+    .description = Вписати показує зображення повністю; Обрізати заповнює панель і зрізає зайве; Розтягнути заповнює її, не зважаючи на пропорції
+cover-fit-crop = Обрізати
+cover-fit-letterbox = Вписати
+cover-fit-stretch = Розтягнути
 cover-title = Обкладинка
 cover-preset-turntable = Програвач
 cover-preset-cd-player = CD-плеєр
@@ -3990,8 +4010,6 @@ track-info-track-scrobbles = Скробли треку: { $count }
 track-info-scrobble-style-text = Текст
 track-info-scrobble-style-badge = Значок
 track-info-scrobble-style-labelled = Значок з підписом
-track-info-divider-stretch = Розтягнутий
-track-info-divider-bar = Риска
 track-info-badge-artist = Виконавець
 track-info-badge-track = Трек
 track-info-row-size = Розмір рядка { $number }
@@ -4304,7 +4322,17 @@ milkdrop-tuning = Налаштування
 milkdrop-roots = Теки з пресетами
 milkdrop-add-root = Додати теку
 milkdrop-remove-root = Прибрати
-milkdrop-folder = Де rox шукає
+milkdrop-roots-note = Усі панелі Milkdrop і тло читають пресети з цих тек. Якщо прибрати теку, вона зникне лише з цього списку, а її файли залишаться на диску.
+milkdrop-root-builtin = Власна тека rox
+milkdrop-root-count = { $count ->
+    [one] { $count } пресет
+    [few] { $count } пресети
+    [many] { $count } пресетів
+   *[other] { $count } пресета
+}
+milkdrop-root-missing = Теку не знайдено
+milkdrop-open-root = Відкрити
+milkdrop-manage-folders = Керування теками...
 milkdrop-filter-presets = Фільтр пресетів
 milkdrop-preset-count = { $count } з { $total } пресетів
 milkdrop-locked = Закріпити пресет
@@ -4385,6 +4413,28 @@ milkdrop-preset-ambient = Ембієнт
 milkdrop-preset-party = Вечірка
 milkdrop-preset-browse = Огляд
 milkdrop-preset-low-power = Економія
+milkdrop-skipped = { $count ->
+    [one] rox не може показати { $count } файл із твоїх тек із пресетами: { $kinds }
+    [few] rox не може показати { $count } файли з твоїх тек із пресетами: { $kinds }
+    [many] rox не може показати { $count } файлів із твоїх тек із пресетами: { $kinds }
+   *[other] rox не може показати { $count } файла з твоїх тек із пресетами: { $kinds }
+}
+milkdrop-skipped-archive = Розпакуй архів у теку, і пресети з нього з'являться у списку.
+milkdrop-empty-picker = rox показує пресети Milkdrop, це файли .milk. Поклади їх у теку з пресетами, окремо або у власних теках, або додай теку, де вони в тебе вже лежать. Вони з'являться у списку, коли ти повернешся до цього вікна.
+milkdrop-scanning = Шукаємо пресети...
+milkdrop-preset-failed = { $name } не завантажився
+milkdrop-preset-missing = Файлу більше немає в його теці.
+milkdrop-empty-panel = Пресетів поки немає. Натисни, щоб додати.
+milkdrop-note-warp = Його warp-шейдер не скомпілювався, тому пресет іде без нього.
+milkdrop-note-composite = Його композитний шейдер не скомпілювався, тому пресет іде на простому.
+milkdrop-note-texture = { $count ->
+    [one] Йому потрібна текстура { $names }, а у твоїй теці з текстурами її немає.
+    [few] Йому потрібні текстури { $names }, а у твоїй теці з текстурами їх немає.
+    [many] Йому потрібні текстури { $names }, а у твоїй теці з текстурами їх немає.
+   *[other] Йому потрібні текстури { $names }, а у твоїй теці з текстурами їх немає.
+}
+milkdrop-note-texture-where = rox шукає файл .jpg, .png, .bmp, .tga або .dds з такою назвою в { $folder } і в будь-якій теці textures усередині твоїх тек з пресетами.
+milkdrop-open-textures = Відкрити теку з текстурами
 
 ## Source browser
 

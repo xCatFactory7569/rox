@@ -34,7 +34,8 @@ use crate::bookmark_ui;
 use crate::catalog::LibraryEvent;
 use crate::design::{palette, tokens};
 use crate::panel::{
-    self, AppState, PageBody, PanelChrome, PanelSettings, Query, ScrubState, Section, ValueEdit,
+    self, AppState, DividerStyle, GapLength, PageBody, PanelChrome, PanelSettings, Query,
+    ScrubState, Section, ValueEdit,
 };
 use crate::panel_settings;
 use crate::player::{Player, PlayerView, fmt_time, fmt_time_padded, fmt_time_precise, song_clock};
@@ -51,12 +52,18 @@ pub enum SeekItem {
     /// Pairs with the elapsed clock for "elapsed, total" without giving up
     /// the countdown.
     Duration,
-    /// A flexible gap; a row holds as many as the layout needs.
-    Spacer,
-    /// A spacer with a hairline across its gap.
-    Divider,
+    /// A gap; a row holds as many as the layout needs, each its own length.
+    Spacer(GapLength),
+    /// A hairline across a gap, or a short bar.
+    Divider(DividerStyle),
     /// Everything after it drops to a second row: the stacked layouts.
     Break,
+}
+
+impl panel::ArrangeItem for SeekItem {
+    fn catalog() -> &'static [panel::ArrangeSpec<Self>] {
+        ITEMS
+    }
 }
 
 /// What the quick Show Timings toggle moves as a pair.
@@ -92,20 +99,8 @@ const ITEMS: &[panel::ArrangeSpec<SeekItem>] = &[
         repeats: false,
         variants: &[],
     },
-    panel::ArrangeSpec {
-        key: "head-piece-spacer",
-        icon: Some(icons::MOVE_HORIZONTAL),
-        value: SeekItem::Spacer,
-        repeats: true,
-        variants: &[],
-    },
-    panel::ArrangeSpec {
-        key: "head-piece-divider",
-        icon: Some(icons::MINUS),
-        value: SeekItem::Divider,
-        repeats: true,
-        variants: &[],
-    },
+    rox_panel_api::spacer_spec!(SeekItem::Spacer),
+    rox_panel_api::divider_spec!(SeekItem::Divider),
 ];
 
 /// The untaped part of a station's buffer, left of the tape.
@@ -151,6 +146,7 @@ pub struct SeekConfig {
     /// Off by stock: a strip that moves on its own should be asked for.
     pub live_sweep: bool,
     /// Display order; one not listed is hidden.
+    #[serde(serialize_with = "panel::serialize_items")]
     pub items: Vec<SeekItem>,
 }
 
@@ -201,7 +197,7 @@ pub fn builtin_presets() -> Vec<(&'static str, SeekConfig)> {
                     SeekItem::Strip,
                     SeekItem::Break,
                     SeekItem::Elapsed,
-                    SeekItem::Spacer,
+                    SeekItem::Spacer(GapLength::Stretch),
                     SeekItem::Ending,
                 ],
                 ..SeekConfig::default()
@@ -254,7 +250,7 @@ struct SeekConfigDump {
     #[serde(default)]
     live_sweep: bool,
     #[serde(default)]
-    items: Option<Vec<SeekItem>>,
+    items: Option<Vec<panel::SavedItem<SeekItem>>>,
     #[serde(default = "default_true")]
     timings: bool,
 }
@@ -279,7 +275,10 @@ fn default_dash_len() -> f32 {
 
 impl From<SeekConfigDump> for SeekConfig {
     fn from(dump: SeekConfigDump) -> Self {
-        let items = match dump.items {
+        let items = dump
+            .items
+            .map(|items| items.into_iter().map(|item| item.0).collect::<Vec<_>>());
+        let items = match items {
             // Deduped per row: the catalog has no break (it's the editor's row
             // boundary), and each row may hold its own copy of a piece.
             Some(items) => items
@@ -1535,42 +1534,19 @@ fn shift_hover(
             }
         }))
         .when_some(hover, |d, fraction| {
-            d.child(shift_pill(fraction, shift_behind(fraction, &shift)))
+            d.child(shift_pill(scrub, fraction, shift_behind(fraction, &shift)))
         })
 }
 
 /// The right end says LIVE rather than -0:00.
-fn shift_pill(fraction: f32, behind_secs: f64) -> Div {
+fn shift_pill(scrub: &ScrubState, fraction: f32, behind_secs: f64) -> AnyElement {
     let text = if at_live_edge(behind_secs) {
         rox_i18n::t!("transport-live").to_string()
     } else {
         format!("-{}", fmt_time(behind_secs))
     };
 
-    div()
-        .absolute()
-        .top(tokens::SPACE_XS)
-        .left(relative(fraction))
-        .w_0()
-        .flex()
-        .flex_col()
-        .items_center()
-        .child(
-            div()
-                .flex_none()
-                // The zero-width column gives the text no room, so without this it
-                // wraps one glyph per line.
-                .whitespace_nowrap()
-                .px(tokens::SPACE_SM)
-                .py(px(2.))
-                .rounded(tokens::RADIUS)
-                .bg(palette::bg_menu_opaque())
-                .border_1()
-                .border_color(palette::border())
-                .text_sm()
-                .text_color(palette::text())
-                .child(text),
-        )
+    panel::hover_pill(scrub, fraction, text)
 }
 
 /// The sweep measures against the whole span, so every dash shades off
@@ -2197,14 +2173,10 @@ impl SeekStripPanel {
                     })
                     .into_any_element(),
                 ),
-                SeekItem::Spacer => Some(div().flex_1().into_any_element()),
-                SeekItem::Divider => Some(
-                    div()
-                        .flex_1()
-                        .h(px(1.))
-                        .bg(palette::border())
-                        .into_any_element(),
-                ),
+                SeekItem::Spacer(length) => Some(panel::spacer(*length).into_any_element()),
+                SeekItem::Divider(style) => {
+                    Some(panel::divider(*style, panel::bar_height(1.0)).into_any_element())
+                }
                 SeekItem::Break => None,
             }
         };
@@ -2247,9 +2219,9 @@ transport_panel!(
 #[cfg(test)]
 mod tests {
     use super::{
-        Chapter, LeadIn, LiveMark, SeekConfig, SeekItem, Shift, Sweep, behind_clock, chapter_marks,
-        editor_rows, insert_position_ms, shift_behind, shift_held, shift_progress, split_rows,
-        tape_marks,
+        Chapter, DividerStyle, GapLength, LeadIn, LiveMark, SeekConfig, SeekItem, Shift, Sweep,
+        behind_clock, chapter_marks, editor_rows, insert_position_ms, shift_behind, shift_held,
+        shift_progress, split_rows, tape_marks,
     };
 
     fn tape(behind_secs: f64, window_secs: f64, cap_secs: f64) -> Shift {
@@ -2431,6 +2403,71 @@ mod tests {
     }
 
     #[test]
+    fn a_gap_saves_bare_until_it_leaves_stretch() {
+        let config: SeekConfig = serde_json::from_str(
+            r#"{"items": ["elapsed", "spacer", "strip", "divider", "ending"]}"#,
+        )
+        .unwrap();
+        assert!(
+            config.items
+                == vec![
+                    SeekItem::Elapsed,
+                    SeekItem::Spacer(GapLength::Stretch),
+                    SeekItem::Strip,
+                    SeekItem::Divider(DividerStyle::Stretch),
+                    SeekItem::Ending,
+                ]
+        );
+
+        let saved = serde_json::to_value(&config).unwrap();
+        assert_eq!(
+            saved["items"],
+            serde_json::json!(["elapsed", "spacer", "strip", "divider", "ending"])
+        );
+    }
+
+    #[test]
+    fn each_gap_in_a_row_keeps_its_own_length() {
+        let config = SeekConfig {
+            items: vec![
+                SeekItem::Elapsed,
+                SeekItem::Strip,
+                SeekItem::Spacer(GapLength::Small),
+                SeekItem::Ending,
+                SeekItem::Spacer(GapLength::Stretch),
+                SeekItem::Divider(DividerStyle::Large),
+                SeekItem::Duration,
+            ],
+            ..SeekConfig::default()
+        };
+        let saved = serde_json::to_value(&config).unwrap();
+        assert_eq!(
+            saved["items"],
+            serde_json::json!([
+                "elapsed",
+                "strip",
+                { "item": "spacer", "variant": "small" },
+                "ending",
+                "spacer",
+                { "item": "divider", "variant": "large" },
+                "duration",
+            ])
+        );
+
+        // Spacers repeat, whatever their lengths, so the load drops none.
+        let back: SeekConfig = serde_json::from_value(saved).unwrap();
+        assert!(back.items == config.items);
+    }
+
+    #[test]
+    fn an_unknown_gap_length_fails_the_load() {
+        let loaded = serde_json::from_str::<SeekConfig>(
+            r#"{"items": [{ "item": "spacer", "variant": "huge" }]}"#,
+        );
+        assert!(loaded.is_err());
+    }
+
+    #[test]
     fn break_cuts_the_list_into_rows() {
         let config: SeekConfig =
             serde_json::from_str(r#"{"items": ["strip", "break", "elapsed", "ending"]}"#).unwrap();
@@ -2477,5 +2514,31 @@ mod tests {
             assert!(back.items == config.items, "{key}");
             assert!(back.chrome.title.is_none(), "{key}");
         }
+    }
+
+    /// Bare names are the defaults, and the rich forms hold every other
+    /// length and style.
+    #[test]
+    fn spacers_and_dividers_load_every_saved_form() {
+        let saved = serde_json::json!([
+            "spacer",
+            { "item": "spacer", "variant": "small" },
+            "divider",
+            { "item": "divider", "variant": "large" },
+            { "item": "divider", "variant": "bar" },
+        ]);
+        let config: SeekConfig =
+            serde_json::from_value(serde_json::json!({ "items": saved.clone() })).unwrap();
+        assert!(
+            config.items
+                == vec![
+                    SeekItem::Spacer(GapLength::Stretch),
+                    SeekItem::Spacer(GapLength::Small),
+                    SeekItem::Divider(DividerStyle::Stretch),
+                    SeekItem::Divider(DividerStyle::Large),
+                    SeekItem::Divider(DividerStyle::Bar),
+                ]
+        );
+        assert_eq!(serde_json::to_value(&config).unwrap()["items"], saved);
     }
 }

@@ -328,6 +328,11 @@ head-piece-tracks = Tracks
 head-piece-time = Time
 head-piece-spacer = Spacer
 head-piece-divider = Divider
+piece-length-stretch = Stretch
+piece-length-small = Small
+piece-length-medium = Medium
+piece-length-large = Large
+piece-length-bar = Bar
 head-piece-art = Art
 head-unknown = Unknown
 status-item-count = Count
@@ -699,7 +704,7 @@ library-group-search-results = Group Search Results
 library-compact-plays = Compact Plays
     .description = The plays column as a small count with a dash beside it
 library-line-height = Line Height
-    .description = One header line; blocks take the rows they need, independent of the track rows
+    .description = One header line; the block and its art grow with it, independent of the track rows
 library-text-size = Text Size
     .description = The header lines' text, independent of the line height, so the art grows alone
 library-flush-background = Flush Background
@@ -717,13 +722,13 @@ library-stripes = Alternating Highlights
     .description = Tint every other track row so a long list scans
 library-row-borders = Row Borders
     .description = The hairline under each track row
-library-art-description = The expanded headers' tile: the cover, the artist's portrait, or the genre face
+library-art-description = The expanded headers' tile: the cover, the artist's portrait, or the genre face. It's as tall as the header, so the header lines on the Layout page and Line Height size it
 library-art-rounding = Art Rounding
     .description = Round the art's corners
 library-art-position = Art Position
     .description = Which side of the block the expanded headers' tile goes on
 library-art-margin = Art Margin
-    .description = Inset the tile inside the block; it shrinks to keep the square
+    .description = Inset the tile, which is as tall as the header's lines; Line Height sets those
 library-circular-portraits = Circular Portraits
     .description = Grouped by artist, round the tiles to the wall's full circle instead of the rounding knob
 library-genre-face = Genre Face
@@ -756,6 +761,8 @@ stations-empty = Find one in the directory, or keep your own list in settings.
 stations-on-air = On air
 stations-clocks = Time on this song, and on this station
 stations-homepage = Open Homepage
+stations-copy-url = Copy Stream URL
+stations-copy-url-count = Copy { $count } Stream URLs
 
 ## Station directory
 
@@ -1059,6 +1066,7 @@ settings-audio-transport = Transport
 
 settings-integrations-discord-enable = Enable Rich Presence
     .description = Show rox activity on Discord when playing music
+settings-integrations-discord-art-intro = Discord can't show pictures from this computer, so the card's cover is looked up online from the track's tags, through the services under Providers, Cover Art. It can differ from the art in rox. With no close match, or every service off, the card shows the rox icon
 settings-integrations-discord-first-line = First Line
     .description = The card's first line, under rox, and what the member list repeats by default
 settings-integrations-discord-hover-line = Artwork Tooltip
@@ -1264,6 +1272,8 @@ settings-library-write-stored = Write What's Stored Into the Files
     .description = The three save settings only apply to the next write, so anything saved before one was switched to Tags is still in rox alone. This writes the lyrics, gains, descriptions and tempos rox already holds into the files themselves, so another player reading the folder sees them. Nothing is recalculated
 settings-show-readings = Show readings
     .description = Put the romanized reading after a name written in a script this alphabet can't sound out: 秋ノ風 (Aki no kaze). The reading is the sort name the value already carries, so a name without one shows nothing and a Latin name never gets one
+settings-track-leading-zero = Leading zero on track numbers
+    .description = Write 01 where the tag says 1, in the library's # column, Track Info and everywhere else a track number shows
 
 ## Settings: MCP
 
@@ -2364,6 +2374,14 @@ keymap-rename-track = Rename Track
     .description = Edit the title of the track last picked in any list
 keymap-trash-selection = Move Selection to Trash
     .description = Ask to move the files of the tracks last picked in any list to the system trash
+keymap-edit-tags = Edit Tags
+    .description = Open the tag editor on the tracks last picked in any list
+keymap-play-next = Play Next
+    .description = Queue the tracks last picked in any list right after the playing one
+keymap-add-to-queue = Add to Queue
+    .description = Queue the tracks last picked in any list behind the ones already waiting
+keymap-jump-to-playing = Jump to Playing
+    .description = Scroll to the playing track. The focused panel jumps if it can, otherwise every panel in the window does
 keymap-volume-up = Volume Up
     .description = Raise the volume one notch
 keymap-volume-down = Volume Down
@@ -2867,9 +2885,11 @@ cover-spin-ramp = Spin Ramp
     .description = How long the disc takes to reach full speed, and to coast back down
 cover-spin-speed = Spin Speed
     .description = Full speed, in revolutions per minute
-cover-stretch = Stretch
-    .description = Fill the panel, ignoring the artwork aspect ratio
-cover-stretch-to-fill = Stretch to Fill
+cover-fit = Fit
+    .description = Letterbox shows the whole picture; Crop fills the panel and trims the overflow; Stretch fills it and ignores the aspect ratio
+cover-fit-crop = Crop
+cover-fit-letterbox = Letterbox
+cover-fit-stretch = Stretch
 cover-title = Cover Art
 cover-preset-turntable = Turntable
 cover-preset-cd-player = CD Player
@@ -4025,8 +4045,6 @@ track-info-track-scrobbles = Track scrobbles: { $count }
 track-info-scrobble-style-text = Text
 track-info-scrobble-style-badge = Badge
 track-info-scrobble-style-labelled = Labelled badge
-track-info-divider-stretch = Stretch
-track-info-divider-bar = Bar
 track-info-badge-artist = Artist
 track-info-badge-track = Track
 track-info-row-size = Row { $number } Size
@@ -4341,7 +4359,15 @@ milkdrop-tuning = Tuning
 milkdrop-roots = Preset Folders
 milkdrop-add-root = Add Folder
 milkdrop-remove-root = Remove
-milkdrop-folder = Where rox Looks
+milkdrop-roots-note = Every Milkdrop panel and the backdrop read presets from these folders. Removing one takes it off this list and leaves its files on disk.
+milkdrop-root-builtin = rox's own folder
+milkdrop-root-count = { $count ->
+    [one] { $count } preset
+   *[other] { $count } presets
+}
+milkdrop-root-missing = Folder not found
+milkdrop-open-root = Open
+milkdrop-manage-folders = Manage Folders...
 milkdrop-filter-presets = Filter presets
 milkdrop-preset-count = { $count } of { $total } presets
 milkdrop-locked = Lock Preset
@@ -4422,6 +4448,24 @@ milkdrop-preset-ambient = Ambient
 milkdrop-preset-party = Party
 milkdrop-preset-browse = Browse
 milkdrop-preset-low-power = Low Power
+milkdrop-skipped = { $count ->
+    [one] { $count } file in your preset folders isn't a preset rox can play: { $kinds }
+   *[other] { $count } files in your preset folders aren't presets rox can play: { $kinds }
+}
+milkdrop-skipped-archive = Unpack an archive into the folder to list the presets inside it.
+milkdrop-empty-picker = rox plays Milkdrop presets, which are .milk files. Put them in the presets folder, loose or in folders of their own, or add a folder you already keep them in. They're listed when you come back to this window.
+milkdrop-scanning = Looking for presets...
+milkdrop-preset-failed = { $name } didn't load
+milkdrop-preset-missing = The file is no longer in its folder.
+milkdrop-empty-panel = No presets yet. Click to add some.
+milkdrop-note-warp = Its warp shader didn't compile, so it runs without one.
+milkdrop-note-composite = Its composite shader didn't compile, so it runs on a plain one.
+milkdrop-note-texture = { $count ->
+    [one] It uses a texture named { $names } that isn't in your textures folder.
+   *[other] It uses textures named { $names } that aren't in your textures folder.
+}
+milkdrop-note-texture-where = rox looks in { $folder } and in any folder named textures inside your preset folders, for a .jpg, .png, .bmp, .tga or .dds file with that name.
+milkdrop-open-textures = Open Textures Folder
 
 ## Source browser
 

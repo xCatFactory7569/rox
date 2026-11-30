@@ -4,6 +4,7 @@
 //! for another host retargets it.
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
@@ -16,7 +17,10 @@ use rox_core::settings::{self as core_settings, MilkdropPickerWindowState, Setti
 use rox_design::assets::icons;
 use rox_design::{palette, tokens};
 use rox_panel_api::panel;
-use rox_panel_api::preset_browser::{BrowserEvent, PresetBrowser, PresetHost, preset_label};
+use rox_panel_api::preset_browser::{
+    BrowserEvent, PresetBrowser, PresetHost, Scan, add_preset_folder, misses_texture, note_lines,
+    open_presets_folder, open_textures_folder, preset_label, skipped_archive, skipped_line,
+};
 use rox_panel_kit::ui as settings_ui;
 
 struct OpenPicker {
@@ -25,6 +29,17 @@ struct OpenPicker {
 }
 
 impl Global for OpenPicker {}
+
+/// The widest the empty state's text runs, so it reads as a paragraph in a
+/// picker dragged wide.
+const EMPTY_W: gpui::Pixels = gpui::px(420.);
+
+/// The picker's window while it's open.
+pub(crate) fn window(cx: &App) -> Option<gpui::AnyWindowHandle> {
+    cx.try_global::<OpenPicker>()
+        .filter(|open| open.view.upgrade().is_some())
+        .map(|open| open.handle.into())
+}
 
 /// Deferred: a panel's menu action runs inside the workspace's update, and
 /// reading the front workspace for the tint mid-update would panic.
@@ -83,11 +98,20 @@ struct PickerWindow {
     browser: Entity<PresetBrowser>,
     /// None themes to the base palette.
     player: Option<EntityId>,
-    /// The lists edit the presets were last handed in at, so it happens on change.
-    lists_gen: Option<u64>,
+    /// The lists edit and the host's scan the presets were last handed in
+    /// at, so it happens on change.
+    seen: Option<(u64, u64)>,
+    /// Where the host's walk stood at the last render.
+    scan: Scan,
+    /// The folders the last walk was asked for over. An edit to them from any
+    /// window asks for another.
+    roots: Vec<PathBuf>,
+    /// The host is asked for another walk on the next render.
+    stale: bool,
     /// The host went away; the next render closes the window.
     orphaned: bool,
     _browser_events: Subscription,
+    _activation: Subscription,
     _host_events: Vec<Subscription>,
 }
 
@@ -141,14 +165,26 @@ impl PickerWindow {
                     });
                 }
             });
+        // Presets get dropped into the folder from a file manager while this
+        // window sits open, so coming back to it is when to look again.
+        let _activation = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.stale = true;
+                cx.notify();
+            }
+        });
         let _host_events = Self::watch(&*host, cx);
         PickerWindow {
             host,
             browser,
             player,
-            lists_gen: None,
+            seen: None,
+            scan: Scan::default(),
+            roots: core_settings::milkdrop_scan_roots(),
+            stale: true,
             orphaned: false,
             _browser_events,
+            _activation,
             _host_events,
         }
     }
@@ -175,15 +211,28 @@ impl PickerWindow {
     fn retarget(&mut self, host: Box<dyn PresetHost>, cx: &mut Context<Self>) {
         self._host_events = Self::watch(&*host, cx);
         self.host = host;
-        self.lists_gen = None;
+        self.seen = None;
+        self.stale = true;
         self.orphaned = false;
         cx.notify();
     }
 
     fn follow_host(&mut self, cx: &mut Context<Self>) {
-        let generation = core_settings::milkdrop_gen();
-        if self.lists_gen != Some(generation) {
-            self.lists_gen = Some(generation);
+        let roots = core_settings::milkdrop_scan_roots();
+        if self.roots != roots {
+            self.roots = roots;
+            self.stale = true;
+        }
+        if self.stale {
+            self.stale = false;
+            self.host.rescan(cx);
+        }
+
+        // The walk comes back on a later frame and moves the generation.
+        self.scan = self.host.scan(cx);
+        let seen = (core_settings::milkdrop_gen(), self.scan.generation);
+        if self.seen != Some(seen) {
+            self.seen = Some(seen);
             let presets = self.host.presets(cx);
             self.browser
                 .update(cx, |browser, cx| browser.set_presets(&presets, cx));
@@ -196,12 +245,19 @@ impl PickerWindow {
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let current = self.host.current(cx);
         let has_current = current.is_some();
+        let nothing_listed = self.browser.read(cx).total() == 0;
         let showing = current
             .as_deref()
             .map(preset_label)
             .map(gpui::SharedString::from)
             .unwrap_or_else(|| rox_i18n::t!("milkdrop-no-preset"));
         let reveal = current.clone();
+        // What the preset that's up runs without, said once it has loaded.
+        let notes = current
+            .as_deref()
+            .map(rox_panels::milkdrop::notes)
+            .unwrap_or_default();
+        let noted = note_lines(&notes);
         let starred = current
             .as_deref()
             .is_some_and(core_settings::is_milkdrop_favorite);
@@ -265,7 +321,7 @@ impl PickerWindow {
                     .child(settings_ui::small_button(
                         rox_i18n::t!("milkdrop-random"),
                         icons::SHUFFLE,
-                        false,
+                        nothing_listed,
                         cx.listener(|this, _, _, cx| {
                             this.host.random(cx);
                             cx.notify();
@@ -282,33 +338,143 @@ impl PickerWindow {
                         },
                     )),
             )
+            .when(!noted.is_empty(), |header| {
+                header.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_start()
+                        .gap(tokens::SPACE_SM)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .text_xs()
+                                .text_color(palette::text_muted())
+                                .children(noted),
+                        )
+                        // The one note a file in a folder fixes.
+                        .when(misses_texture(&notes), |row| {
+                            row.child(settings_ui::small_button(
+                                rox_i18n::t!("milkdrop-open-textures"),
+                                icons::FOLDER,
+                                false,
+                                |_, _, cx| open_textures_folder(cx),
+                            ))
+                        }),
+                )
+            })
     }
 
-    fn empty(&self) -> impl IntoElement + use<> {
-        let folder = core_settings::milkdrop_dir().join("presets");
+    /// What the last walk passed over, and what to do about an archive.
+    fn skipped(&self) -> Vec<gpui::SharedString> {
+        let mut lines: Vec<gpui::SharedString> =
+            skipped_line(&self.scan.skipped).into_iter().collect();
+        if skipped_archive(&self.scan.skipped) {
+            lines.push(rox_i18n::t!("milkdrop-skipped-archive"));
+        }
+        lines
+    }
+
+    /// The two ways presets get in: the folder rox always looks in, and a
+    /// folder of the user's own. The whole list, with its counts and Remove,
+    /// is one place only: Manage Folders opens Settings on it.
+    fn folder_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .justify_end()
+            .gap(tokens::SPACE_XS)
+            .child(settings_ui::small_button(
+                rox_i18n::t!("milkdrop-manage-folders"),
+                icons::SETTINGS,
+                false,
+                |_, window, cx| {
+                    rox_panel_api::panel_settings::open_app_search(
+                        "settings-page-appearance",
+                        rox_i18n::t!("milkdrop-roots"),
+                        window,
+                        cx,
+                    );
+                },
+            ))
+            .child(settings_ui::small_button(
+                rox_i18n::t!("milkdrop-open-folder"),
+                icons::FOLDER,
+                false,
+                |_, _, cx| open_presets_folder(cx),
+            ))
+            .child(settings_ui::small_button(
+                rox_i18n::t!("milkdrop-add-root"),
+                icons::FOLDER_PLUS,
+                false,
+                cx.listener(|_, _, window, cx| add_preset_folder(window, cx)),
+            ))
+    }
+
+    fn empty(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let body = div()
             .size_full()
             .flex()
             .flex_col()
             .items_center()
             .justify_center()
             .gap(tokens::SPACE_SM)
-            .p(tokens::SPACE_MD)
-            .child(
+            .p(tokens::SPACE_MD);
+
+        // Until the first walk is back, an empty list isn't an answer.
+        if self.scan.pending {
+            return body.child(
                 div()
                     .text_color(palette::text_faint())
-                    .child(rox_i18n::t!("milkdrop-empty")),
+                    .child(rox_i18n::t!("milkdrop-scanning")),
+            );
+        }
+
+        let note = |line: gpui::SharedString| {
+            div()
+                .max_w(EMPTY_W)
+                .text_center()
+                .text_xs()
+                .text_color(palette::text_muted())
+                .child(line)
+        };
+        body.child(div().child(rox_i18n::t!("milkdrop-empty")))
+            .child(note(rox_i18n::t!("milkdrop-empty-picker")))
+            .child(note(rox_i18n::t!("milkdrop-packs-hint")))
+            .children(self.skipped().into_iter().map(note))
+            .child(self.folder_buttons(cx))
+    }
+
+    /// Under the list: what the walk left out of it, and the way to more.
+    /// The note gets the window's width to itself, since beside the buttons
+    /// German runs to five lines.
+    fn footer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(tokens::SPACE_SM)
+            .px(tokens::SPACE_MD)
+            .py(tokens::SPACE_SM)
+            .border_t_1()
+            .border_color(palette::border())
+            .children(self.skipped().into_iter().map(|line| {
+                div()
+                    .text_xs()
+                    .text_color(palette::text_muted())
+                    .child(line)
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .child(self.folder_buttons(cx)),
             )
-            .child(settings_ui::small_button(
-                rox_i18n::t!("milkdrop-open-folder"),
-                icons::FOLDER,
-                false,
-                move |_, _, cx| {
-                    // Nothing else creates the folder, and the platform refuses a missing path.
-                    std::fs::create_dir_all(&folder).ok();
-                    cx.open_with_system(&folder);
-                },
-            ))
     }
 }
 
@@ -326,7 +492,11 @@ impl Render for PickerWindow {
         panel::window_body(player, || {
             let header = self.header(cx);
             let body = if empty {
-                self.empty().into_any_element()
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.empty(cx))
+                    .into_any_element()
             } else {
                 div()
                     .flex_1()
@@ -335,6 +505,7 @@ impl Render for PickerWindow {
                     .child(self.browser.clone())
                     .into_any_element()
             };
+            let footer = (!empty).then(|| self.footer(cx));
             div()
                 .size_full()
                 .flex()
@@ -344,6 +515,7 @@ impl Render for PickerWindow {
                 .text_sm()
                 .child(header)
                 .child(body)
+                .children(footer)
                 .into_any_element()
         })
         .into_any_element()

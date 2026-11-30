@@ -315,6 +315,11 @@ head-piece-tracks = Faixas
 head-piece-time = Tempo
 head-piece-spacer = Espaçador
 head-piece-divider = Divisor
+piece-length-stretch = Esticado
+piece-length-small = Pequeno
+piece-length-medium = Médio
+piece-length-large = Grande
+piece-length-bar = Barra
 head-piece-art = Capa
 head-unknown = Desconhecido
 status-item-count = Contagem
@@ -674,7 +679,7 @@ library-group-search-results = Agrupar resultados da busca
 library-compact-plays = Reproduções compactas
     .description = A coluna de reproduções como um número pequeno com um traço ao lado
 library-line-height = Altura das linhas do cabeçalho
-    .description = Uma linha de cabeçalho; os blocos ocupam as linhas de que precisam, independentes das linhas de faixa
+    .description = Uma linha de cabeçalho; o bloco e a capa crescem com ela, independentes das linhas de faixa
 library-text-size = Tamanho do texto
     .description = O texto das linhas de cabeçalho, independente da altura delas, para que a capa cresça sozinha
 library-flush-background = Fundo rente
@@ -692,13 +697,13 @@ library-stripes = Destaque alternado
     .description = Tingir uma linha de faixa sim, outra não, para que uma lista longa se leia melhor
 library-row-borders = Bordas de linha
     .description = O fio de cabelo abaixo de cada linha de faixa
-library-art-description = A miniatura dos cabeçalhos expandidos: a capa, o retrato do artista ou a face do gênero
+library-art-description = A miniatura dos cabeçalhos expandidos: a capa, o retrato do artista ou a face do gênero. Ela é tão alta quanto o cabeçalho, então as linhas do cabeçalho na página Layout e a altura das linhas definem o tamanho
 library-art-rounding = Arredondamento da capa
     .description = Arredondar os cantos da capa
 library-art-position = Posição da capa
     .description = De que lado do bloco fica a miniatura dos cabeçalhos expandidos
 library-art-margin = Margem da capa
-    .description = Recuar a miniatura dentro do bloco; ela encolhe para continuar quadrada
+    .description = Recuar a miniatura, que é tão alta quanto as linhas do cabeçalho; a altura das linhas as define
 library-circular-portraits = Retratos circulares
     .description = Agrupado por artista, arredondar as miniaturas até o círculo completo do mural em vez de usar o controle de arredondamento
 library-genre-face = Face do gênero
@@ -731,6 +736,8 @@ stations-empty = Busque uma no diretório, ou mantenha sua lista nas configuraç
 stations-on-air = No ar
 stations-clocks = Tempo nesta música e nesta estação
 stations-homepage = Abrir o site
+stations-copy-url = Copiar URL do fluxo
+stations-copy-url-count = Copiar { $count } URLs de fluxo
 
 ## Station directory
 
@@ -1022,6 +1029,7 @@ settings-audio-transport = Transporte
 ## Settings: integrations
 settings-integrations-discord-enable = Ativar Rich Presence
     .description = Mostrar a atividade do rox no Discord enquanto a música toca
+settings-integrations-discord-art-intro = O Discord não mostra imagens deste computador, então a capa do cartão é buscada online pelas tags da faixa, com os serviços em Provedores, Capas. Ela pode ser diferente da arte no rox. Sem uma correspondência próxima, ou com todos os serviços desligados, o cartão mostra o ícone do rox
 settings-integrations-discord-first-line = Primeira linha
     .description = A primeira linha do cartão, abaixo do rox, e o que a lista de membros repete por padrão
 settings-integrations-discord-hover-line = Tooltip da capa
@@ -1216,6 +1224,8 @@ settings-library-write-stored = Escrever o que está salvo dentro dos arquivos
     .description = As três configurações de salvamento só valem para a próxima escrita, então tudo que foi salvo antes de uma delas virar Tags ainda está só no rox. Isto escreve as letras, os ganhos, as descrições e os andamentos que o rox já tem dentro dos próprios arquivos, para que outro player que leia a pasta os veja. Nada é recalculado
 settings-show-readings = Mostrar leituras
     .description = Colocar a leitura romanizada depois de um nome escrito numa grafia que este alfabeto não sabe pronunciar: 秋ノ風 (Aki no kaze). A leitura é o nome de ordenação que o valor já carrega, então um nome sem ela não mostra nada e um nome latino nunca a recebe
+settings-track-leading-zero = Zero à esquerda nos números de faixa
+    .description = Escrever 01 onde a tag diz 1, na coluna # da biblioteca, em Info da faixa e em qualquer outro lugar onde apareça um número de faixa
 
 ## Settings: MCP
 settings-mcp-client-config = Configuração do cliente
@@ -2286,6 +2296,14 @@ keymap-rename-track = Renomear faixa
     .description = Edita o título da última faixa escolhida em qualquer lista
 keymap-trash-selection = Mover a seleção para a lixeira
     .description = Pergunta se os arquivos das faixas escolhidas por último em qualquer lista vão para a lixeira do sistema
+keymap-edit-tags = Editar tags
+    .description = Abre o editor de tags nas últimas faixas escolhidas em qualquer lista
+keymap-play-next = Tocar em seguida
+    .description = Põe as últimas faixas escolhidas em qualquer lista logo depois da que está tocando
+keymap-add-to-queue = Adicionar à fila
+    .description = Põe as últimas faixas escolhidas em qualquer lista atrás das que já estão esperando
+keymap-jump-to-playing = Ir para a faixa tocando
+    .description = Rola até a faixa que está tocando. O painel em foco pula se puder, senão todos os painéis da janela
 keymap-volume-up = Aumentar volume
     .description = Aumenta o volume em um passo
 keymap-volume-down = Diminuir volume
@@ -2825,9 +2843,11 @@ cover-spin-ramp = Aceleração
     .description = Quanto o disco leva para chegar à velocidade cheia, e para desacelerar de volta
 cover-spin-speed = Velocidade de giro
     .description = Velocidade cheia, em rotações por minuto
-cover-stretch = Esticar
-    .description = Preencher o painel, ignorando a proporção da imagem
-cover-stretch-to-fill = Esticar para preencher
+cover-fit = Ajuste
+    .description = Encaixar mostra a imagem inteira; Recortar preenche o painel e corta o excesso; Esticar preenche ignorando a proporção
+cover-fit-crop = Recortar
+cover-fit-letterbox = Encaixar
+cover-fit-stretch = Esticar
 cover-title = Capa
 cover-preset-turntable = Toca-discos
 cover-preset-cd-player = CD Player
@@ -3953,8 +3973,6 @@ track-info-track-scrobbles = Scrobbles da faixa: { $count }
 track-info-scrobble-style-text = Texto
 track-info-scrobble-style-badge = Selo
 track-info-scrobble-style-labelled = Selo com rótulo
-track-info-divider-stretch = Esticado
-track-info-divider-bar = Barra
 track-info-badge-artist = Artista
 track-info-badge-track = Faixa
 track-info-row-size = Tamanho da linha { $number }
@@ -4246,7 +4264,15 @@ milkdrop-tuning = Ajustes
 milkdrop-roots = Pastas de presets
 milkdrop-add-root = Adicionar pasta
 milkdrop-remove-root = Remover
-milkdrop-folder = Onde o rox procura
+milkdrop-roots-note = Todos os painéis Milkdrop e o fundo leem os presets destas pastas. Remover uma a tira desta lista e deixa os arquivos dela no disco.
+milkdrop-root-builtin = Pasta própria do rox
+milkdrop-root-count = { $count ->
+    [one] { $count } preset
+   *[other] { $count } presets
+}
+milkdrop-root-missing = Pasta não encontrada
+milkdrop-open-root = Abrir
+milkdrop-manage-folders = Gerenciar pastas...
 milkdrop-filter-presets = Filtrar presets
 milkdrop-preset-count = { $count } de { $total } presets
 milkdrop-locked = Travar o preset
@@ -4327,6 +4353,24 @@ milkdrop-preset-ambient = Ambiente
 milkdrop-preset-party = Festa
 milkdrop-preset-browse = Explorar
 milkdrop-preset-low-power = Economia
+milkdrop-skipped = { $count ->
+    [one] { $count } arquivo nas suas pastas de presets não é um preset que o rox consegue tocar: { $kinds }
+   *[other] { $count } arquivos nas suas pastas de presets não são presets que o rox consegue tocar: { $kinds }
+}
+milkdrop-skipped-archive = Descompacte um arquivo compactado na pasta para listar os presets que ele contém.
+milkdrop-empty-picker = O rox toca presets do Milkdrop, que são arquivos .milk. Coloque-os na pasta de presets, soltos ou em pastas próprias, ou adicione uma pasta onde você já os guarda. Eles aparecem na lista quando você volta para esta janela.
+milkdrop-scanning = Procurando presets...
+milkdrop-preset-failed = { $name } não carregou
+milkdrop-preset-missing = O arquivo não está mais na pasta dele.
+milkdrop-empty-panel = Ainda não há presets. Clique para adicionar.
+milkdrop-note-warp = O shader de warp dele não compilou, então ele roda sem.
+milkdrop-note-composite = O shader de composição dele não compilou, então ele roda com um simples.
+milkdrop-note-texture = { $count ->
+    [one] Ele usa uma textura chamada { $names } que não está na sua pasta de texturas.
+   *[other] Ele usa texturas chamadas { $names } que não estão na sua pasta de texturas.
+}
+milkdrop-note-texture-where = O rox procura em { $folder } e em qualquer pasta chamada textures dentro das suas pastas de presets um arquivo .jpg, .png, .bmp, .tga ou .dds com esse nome.
+milkdrop-open-textures = Abrir a pasta de texturas
 
 ## Source browser
 

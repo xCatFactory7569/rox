@@ -55,6 +55,170 @@ pub struct ArrangeVariant<V: 'static> {
     pub value: V,
 }
 
+/// How far a spacer or divider runs along its row, picked per piece. Its
+/// variants are named by the `piece-length-*` keys.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GapLength {
+    /// Takes whatever the row leaves, shared with every other stretching piece.
+    #[default]
+    Stretch,
+    Small,
+    Medium,
+    Large,
+}
+
+impl GapLength {
+    /// The fixed run, or None for [`GapLength::Stretch`]. The spacing ladder's
+    /// own steps sit under the gap a row already puts between its pieces, so
+    /// Small starts at the ladder's top and each step doubles it.
+    pub fn fixed(self) -> Option<Pixels> {
+        match self {
+            GapLength::Stretch => None,
+
+            GapLength::Small => Some(tokens::SPACE_MD),
+
+            GapLength::Medium => Some(tokens::SPACE_MD * 2.0),
+
+            GapLength::Large => Some(tokens::SPACE_MD * 4.0),
+        }
+    }
+}
+
+/// How a divider draws, picked per piece: a hairline across one of the
+/// [`GapLength`] runs, or a short upright bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DividerStyle {
+    #[default]
+    Stretch,
+    Small,
+    Medium,
+    Large,
+    /// As tall as the text beside it, and no wider than its line.
+    Bar,
+}
+
+impl DividerStyle {
+    /// The hairline's run, or None for [`DividerStyle::Bar`].
+    pub fn length(self) -> Option<GapLength> {
+        match self {
+            DividerStyle::Stretch => Some(GapLength::Stretch),
+
+            DividerStyle::Small => Some(GapLength::Small),
+
+            DividerStyle::Medium => Some(GapLength::Medium),
+
+            DividerStyle::Large => Some(GapLength::Large),
+
+            DividerStyle::Bar => None,
+        }
+    }
+}
+
+/// Every piece strip lays out as a row, so a length runs across it and a bar
+/// stands up.
+fn gap_run(piece: Div, length: GapLength) -> Div {
+    match length.fixed() {
+        Some(run) => piece.flex_none().w(run),
+
+        None => piece.flex_1(),
+    }
+}
+
+/// A spacer piece, drawn the same in every strip.
+pub fn spacer(length: GapLength) -> Div {
+    gap_run(div(), length)
+}
+
+/// A divider piece. `bar` is how tall [`DividerStyle::Bar`] stands, the height
+/// of the strip's text: [`bar_height`] for most.
+pub fn divider(style: DividerStyle, bar: Pixels) -> Div {
+    let line = div().bg(palette::border());
+
+    match style.length() {
+        Some(length) => gap_run(line.h(px(1.)), length),
+
+        None => line.flex_none().w(px(1.)).h(bar),
+    }
+}
+
+/// A bar divider beside text drawn at `scale` times the panel's own size.
+pub fn bar_height(scale: f32) -> Pixels {
+    palette::scaled_px(13.) * scale
+}
+
+/// The Spacer entry of a piece catalog, its lengths as variants. `$piece` is
+/// the item enum's variant that carries a [`GapLength`].
+#[macro_export]
+macro_rules! spacer_spec {
+    ($piece:path) => {
+        $crate::panel::ArrangeSpec {
+            key: "head-piece-spacer",
+            icon: Some($crate::panel::SPACER_ICON),
+            value: $piece($crate::panel::GapLength::Stretch),
+            repeats: true,
+            variants: &[
+                $crate::panel::ArrangeVariant {
+                    key: "piece-length-stretch",
+                    value: $piece($crate::panel::GapLength::Stretch),
+                },
+                $crate::panel::ArrangeVariant {
+                    key: "piece-length-small",
+                    value: $piece($crate::panel::GapLength::Small),
+                },
+                $crate::panel::ArrangeVariant {
+                    key: "piece-length-medium",
+                    value: $piece($crate::panel::GapLength::Medium),
+                },
+                $crate::panel::ArrangeVariant {
+                    key: "piece-length-large",
+                    value: $piece($crate::panel::GapLength::Large),
+                },
+            ],
+        }
+    };
+}
+
+/// The Divider entry of a piece catalog, its styles as variants. `$piece` is
+/// the item enum's variant that carries a [`DividerStyle`].
+#[macro_export]
+macro_rules! divider_spec {
+    ($piece:path) => {
+        $crate::panel::ArrangeSpec {
+            key: "head-piece-divider",
+            icon: Some($crate::panel::DIVIDER_ICON),
+            value: $piece($crate::panel::DividerStyle::Stretch),
+            repeats: true,
+            variants: &[
+                $crate::panel::ArrangeVariant {
+                    key: "piece-length-stretch",
+                    value: $piece($crate::panel::DividerStyle::Stretch),
+                },
+                $crate::panel::ArrangeVariant {
+                    key: "piece-length-small",
+                    value: $piece($crate::panel::DividerStyle::Small),
+                },
+                $crate::panel::ArrangeVariant {
+                    key: "piece-length-medium",
+                    value: $piece($crate::panel::DividerStyle::Medium),
+                },
+                $crate::panel::ArrangeVariant {
+                    key: "piece-length-large",
+                    value: $piece($crate::panel::DividerStyle::Large),
+                },
+                $crate::panel::ArrangeVariant {
+                    key: "piece-length-bar",
+                    value: $piece($crate::panel::DividerStyle::Bar),
+                },
+            ],
+        }
+    };
+}
+
+pub const SPACER_ICON: &str = icons::MOVE_HORIZONTAL;
+pub const DIVIDER_ICON: &str = icons::MINUS;
+
 /// An item built at runtime, with its text resolved instead of a message key.
 #[derive(Clone)]
 pub struct ArrangeEntry<V> {
@@ -72,6 +236,23 @@ pub struct ArrangeEntry<V> {
 impl<V: PartialEq + Copy> ArrangeSpec<V> {
     fn owns(&self, value: V) -> bool {
         self.value == value || self.variants.iter().any(|variant| variant.value == value)
+    }
+
+    /// This item for a built catalog, every value wrapped into that catalog's
+    /// item type.
+    pub fn entry_as<W>(&self, wrap: impl Fn(V) -> W) -> ArrangeEntry<W> {
+        ArrangeEntry {
+            id: SharedString::new_static(self.key),
+            label: rox_i18n::t!(self.key),
+            icon: self.icon,
+            value: wrap(self.value),
+            repeats: self.repeats,
+            variants: self
+                .variants
+                .iter()
+                .map(|variant| (rox_i18n::t!(variant.key), wrap(variant.value)))
+                .collect(),
+        }
     }
 }
 
@@ -152,21 +333,7 @@ impl<V: PartialEq + Copy + 'static> Arrangement<V> {
 
     fn entries(&self) -> Vec<ArrangeEntry<V>> {
         match self {
-            Arrangement::Stock(specs) => specs
-                .iter()
-                .map(|spec| ArrangeEntry {
-                    id: SharedString::new_static(spec.key),
-                    label: rox_i18n::t!(spec.key),
-                    icon: spec.icon,
-                    value: spec.value,
-                    repeats: spec.repeats,
-                    variants: spec
-                        .variants
-                        .iter()
-                        .map(|variant| (rox_i18n::t!(variant.key), variant.value))
-                        .collect(),
-                })
-                .collect(),
+            Arrangement::Stock(specs) => specs.iter().map(|spec| spec.entry_as(|v| v)).collect(),
 
             Arrangement::Built(entries) => entries.to_vec(),
         }
@@ -272,6 +439,42 @@ pub fn serialize_items<V: ArrangeItem, S: Serializer>(
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     serializer.collect_seq(items.iter().map(|item| SavedItem(*item)))
+}
+
+/// `deserialize_with` for an item list saved through [`serialize_items`], for
+/// a config that reads its fields directly rather than through a dump.
+pub fn deserialize_items<'de, V: ArrangeItem, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<V>, D::Error> {
+    let saved = Vec::<SavedItem<V>>::deserialize(deserializer)?;
+    Ok(saved.into_iter().map(|item| item.0).collect())
+}
+
+struct SavedRow<'a, V>(&'a [V]);
+
+impl<V: ArrangeItem> Serialize for SavedRow<'_, V> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serialize_items(self.0, serializer)
+    }
+}
+
+/// [`serialize_items`] for a list of rows.
+pub fn serialize_item_rows<V: ArrangeItem, S: Serializer>(
+    rows: &[Vec<V>],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(rows.iter().map(|row| SavedRow(row)))
+}
+
+/// [`deserialize_items`] for a list of rows.
+pub fn deserialize_item_rows<'de, V: ArrangeItem, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<Vec<V>>, D::Error> {
+    let saved = Vec::<Vec<SavedItem<V>>>::deserialize(deserializer)?;
+    Ok(saved
+        .into_iter()
+        .map(|row| row.into_iter().map(|item| item.0).collect())
+        .collect())
 }
 
 /// Generic over the item enum, so a drop only reaches editors of the same

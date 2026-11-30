@@ -28,9 +28,9 @@
 //! atomic load per window per frame.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -39,13 +39,17 @@ use gpui::{
 };
 
 use rox_core::settings::{self, BackdropVisualConfig, MilkdropColor, Settings};
+use rox_design::assets::icons;
 use rox_design::palette::{self, Mode};
 use rox_milkdrop::library::Shuffle;
 use rox_milkdrop::{Command, Engine, EngineOptions, Event, PresetLibrary, Rotation, Status};
+use rox_panel_api::panel::Tone;
 use rox_panel_api::panel::shader as surface;
 use rox_panel_api::preset_browser::{
-    PresetHost, find_folder_by_relative, folder_label, relative_to_roots,
+    PresetHost, Scan, failure_text, find_folder_by_relative, folder_label, preset_label,
+    relative_to_roots,
 };
+use rox_panel_api::toast::Toast;
 use rox_panel_kit::fade::{self, Fade};
 use rox_panel_kit::grade::{self, Grade, GradeMode};
 use rox_services::player::Player;
@@ -61,6 +65,10 @@ const FADE: Duration = Duration::from_millis(700);
 
 /// A window that stops painting must stop inflating the shared render size.
 const WINDOW_STALE: Duration = Duration::from_secs(1);
+
+/// The least time between two walks that a window taking focus asks for, so
+/// stepping between rox's own windows doesn't walk the folders per click.
+const RESCAN_GAP: Duration = Duration::from_secs(5);
 
 /// Keys the region's scratch texture. There's no view to take an entity id
 /// from, so it's a value the entity counter never reaches.
@@ -125,6 +133,9 @@ struct Pane {
     /// Under hold a pane that never saw playback stays dark rather than pinning
     /// an empty texture over the cover.
     held: bool,
+    /// Whether the window had focus at its last paint. Taking it back is when
+    /// the folders get another walk.
+    active: bool,
 }
 
 impl Pane {
@@ -153,9 +164,21 @@ struct Visual {
     pending: Option<(u32, u32)>,
     parked: bool,
     error: Option<String>,
-    /// Rescanned when the scan folders change. There's no Rescan button, so new
-    /// packs in a folder already walked appear on the next launch.
+    /// None until the first walk comes back. Walked again when the scan
+    /// folders change, when the picker asks, and when a window takes focus.
     library: Option<PresetLibrary>,
+    /// A walk is out on a background thread.
+    scanning: bool,
+    /// Asked for during a walk, which may have passed the change already.
+    scan_again: bool,
+    /// Moves when a walk changed the library, which is when the picker reads
+    /// the list again.
+    scan_gen: u64,
+    scanned_at: Option<Instant>,
+    /// A preset somebody picked that the worker hasn't answered for yet.
+    asked: Option<PathBuf>,
+    /// The last picked preset that didn't load and why, until one does.
+    failed: Option<(PathBuf, String)>,
     playing: HashMap<gpui::EntityId, bool>,
     current: Option<PathBuf>,
     /// One compare per paint instead of re-sending every command.
@@ -216,19 +239,32 @@ fn folders(visual: &mut Visual) -> &Vec<PathBuf> {
     visual.folders.as_ref().expect("just listed")
 }
 
+/// The held scan, or an empty one until the first walk comes back.
+fn library(visual: &Visual) -> &PresetLibrary {
+    static NONE: LazyLock<PresetLibrary> = LazyLock::new(PresetLibrary::default);
+
+    visual.library.as_ref().unwrap_or(&NONE)
+}
+
 fn set_library(visual: &mut Visual, library: PresetLibrary) {
     visual.library = Some(library);
     visual.folders = None;
     visual.folder_options = None;
 }
 
-/// The rotation picker's folder rows, keyed by path under their root. Built once per scan.
-pub(crate) fn rotation_folders() -> Arc<Vec<(String, SharedString)>> {
+/// The rotation picker's folder rows, keyed by path under their root. Built
+/// once per scan, and empty until the first one is back.
+pub(crate) fn rotation_folders(cx: &mut App) -> Arc<Vec<(String, SharedString)>> {
     let mut guard = visual();
     let visual = guard.as_mut().expect("initialised on first lock");
     if let Some(options) = visual.folder_options.clone() {
         return options;
     }
+    if visual.library.is_none() {
+        first_scan(visual, cx);
+        return Arc::new(Vec::new());
+    }
+
     let roots = library(visual).roots().to_vec();
     let options: Vec<(String, SharedString)> = folders(visual)
         .iter()
@@ -285,14 +321,85 @@ fn grade_mode(color: MilkdropColor) -> GradeMode {
     }
 }
 
-/// Every panel's folders plus whatever is starred.
-fn scan_library() -> PresetLibrary {
-    let roots = settings::milkdrop_scan_roots();
-    let textures = settings::milkdrop_dir().join("textures");
-    let textures = textures.is_dir().then_some(textures);
-    let mut library = PresetLibrary::scan(&roots, textures);
-    library.extend(&settings::milkdrop_favorites());
-    library
+/// What a walk needs, read on the UI thread so the walk can leave it.
+struct ScanJob {
+    roots: Vec<PathBuf>,
+    textures: Option<PathBuf>,
+    favorites: Vec<PathBuf>,
+}
+
+impl ScanJob {
+    /// Every panel's folders plus whatever is starred.
+    fn read() -> ScanJob {
+        let textures = settings::milkdrop_dir().join("textures");
+
+        ScanJob {
+            roots: settings::milkdrop_scan_roots(),
+            textures: textures.is_dir().then_some(textures),
+            favorites: settings::milkdrop_favorites(),
+        }
+    }
+
+    fn run(self) -> PresetLibrary {
+        let mut library = PresetLibrary::scan(&self.roots, self.textures);
+        library.extend(&self.favorites);
+        library
+    }
+}
+
+fn first_scan(visual: &mut Visual, cx: &mut App) {
+    if visual.library.is_none() && !visual.scanning {
+        request_scan(visual, cx);
+    }
+}
+
+/// Walks the folders on a background thread and hands the library to
+/// [`landed`]. A big pack on a slow disk takes seconds to walk, which the UI
+/// thread can't spend. One walk at a time: asking during one runs another
+/// after it.
+fn request_scan(visual: &mut Visual, cx: &mut App) {
+    if visual.scanning {
+        visual.scan_again = true;
+        return;
+    }
+    visual.scanning = true;
+    visual.scanned_at = Some(Instant::now());
+
+    let job = ScanJob::read();
+    cx.spawn(async move |cx| {
+        let scanned = cx
+            .background_executor()
+            .spawn(async move { job.run() })
+            .await;
+        cx.update(|cx| landed(scanned, cx)).ok();
+    })
+    .detach();
+}
+
+/// The worker took its library by value, so a changed scan goes out to it or
+/// it keeps rotating the old one.
+fn landed(scanned: PresetLibrary, cx: &mut App) {
+    let mut guard = visual();
+    let visual = guard.as_mut().expect("initialised on first lock");
+    visual.scanning = false;
+
+    if adopt(visual, scanned) {
+        visual.scan_gen += 1;
+        log::info!(
+            "milkdrop backdrop: {} presets in the scan folders",
+            library(visual).presets().len()
+        );
+        let rotation = rotation(visual, &settings::backdrop_visual());
+        if let (Some(engine), Some(library)) = (visual.engine.as_ref(), visual.library.clone()) {
+            engine.send(Command::SetLibrary { library, rotation });
+        }
+    }
+    if std::mem::take(&mut visual.scan_again) {
+        request_scan(visual, cx);
+    }
+
+    drop(guard);
+    wake(cx);
 }
 
 impl Visual {
@@ -399,17 +506,66 @@ pub(crate) fn persist(s: &mut Settings, config: BackdropVisualConfig) {
     s.backdrop_visual = config;
 }
 
-fn library(visual: &mut Visual) -> &PresetLibrary {
-    if visual.library.is_none() {
-        visual.library = Some(scan_library());
-    }
-    visual.library.as_ref().expect("just scanned")
-}
-
 pub(crate) fn presets() -> Vec<PathBuf> {
     let mut guard = visual();
     let visual = guard.as_mut().expect("initialised on first lock");
     library(visual).presets().to_vec()
+}
+
+/// Walks the folders again, for the picker.
+pub(crate) fn rescan(cx: &mut App) {
+    let mut guard = visual();
+    let visual = guard.as_mut().expect("initialised on first lock");
+    request_scan(visual, cx);
+}
+
+pub(crate) fn scan() -> Scan {
+    let mut guard = visual();
+    let visual = guard.as_mut().expect("initialised on first lock");
+
+    Scan {
+        generation: visual.scan_gen,
+        pending: visual.library.is_none(),
+        skipped: library(visual).skipped().to_vec(),
+        folders: library(visual).counted_roots(),
+    }
+}
+
+/// [`scan`] for the Appearance page's folder list, which shows with the
+/// backdrop switched off too. Nothing else walks for a backdrop that isn't
+/// painting, so this asks: once for the first walk, and again when the
+/// folders were edited since the one it holds.
+pub(crate) fn folders_scan(cx: &mut App) -> Scan {
+    {
+        let mut guard = visual();
+        let visual = guard.as_mut().expect("initialised on first lock");
+
+        let edited = visual
+            .library
+            .as_ref()
+            .is_some_and(|held| held.roots() != settings::milkdrop_scan_roots().as_slice());
+        if (visual.library.is_none() || edited) && !visual.scanning {
+            request_scan(visual, cx);
+        }
+    }
+
+    scan()
+}
+
+/// The last picked preset that didn't load and why, for the Appearance page.
+pub(crate) fn failed() -> Option<(PathBuf, String)> {
+    visual().as_ref().and_then(|visual| visual.failed.clone())
+}
+
+/// Takes a fresh scan in place of the held one, along with the folder lists
+/// built from it. False when the scan matches what's held.
+fn adopt(visual: &mut Visual, scanned: PresetLibrary) -> bool {
+    if visual.library.as_ref() == Some(&scanned) {
+        return false;
+    }
+
+    set_library(visual, scanned);
+    true
 }
 
 /// A unit: the backdrop is a static, read fresh on every call.
@@ -422,6 +578,14 @@ impl PresetHost for BackdropHost {
 
     fn presets(&self, _cx: &mut App) -> Vec<PathBuf> {
         presets()
+    }
+
+    fn rescan(&self, cx: &mut App) {
+        rescan(cx);
+    }
+
+    fn scan(&self, _cx: &App) -> Scan {
+        scan()
     }
 
     fn current(&self, _cx: &App) -> Option<PathBuf> {
@@ -448,6 +612,7 @@ pub(crate) fn pick_preset(path: PathBuf, cx: &mut App) {
         let mut guard = visual();
         if let Some(visual) = guard.as_mut() {
             visual.current = Some(path.clone());
+            visual.asked = Some(path.clone());
             if let Some(engine) = visual.engine.as_ref() {
                 engine.send(Command::LoadPreset { path, smooth: true });
             }
@@ -462,6 +627,7 @@ pub(crate) fn random_preset(cx: &mut App) {
         let mut guard = visual();
         let visual = guard.as_mut().expect("initialised on first lock");
         let config = settings::backdrop_visual();
+        first_scan(visual, cx);
         let current = visual.current.clone();
         let rotation = rotation(visual, &config);
         let library = library(visual);
@@ -591,16 +757,33 @@ fn paint(bounds: gpui::Bounds<gpui::Pixels>, window: &mut Window, cx: &mut App, 
         duration,
         playing: false,
         held: false,
+        active: false,
     });
     pane.size = wants;
     pane.at = now;
     pane.duration = duration;
     pane.playing = playing;
     pane.held |= playing;
+    let active = window.is_window_active();
+    let regained = active && !pane.active;
+    pane.active = active;
     let lit = config.enabled && allowed && (playing || (hold && pane.held));
     pane.fade.retarget(if lit { 1.0 } else { 0.0 }, duration);
     let opacity = pane.fade.opacity(duration);
     let running = pane.fade.running(duration);
+
+    // Nothing watches the folders. A window taking focus back is the moment
+    // after a preset was dropped in from a file manager, so that's when a
+    // backdrop left to rotate by itself looks again.
+    let due = visual
+        .scanned_at
+        .is_none_or(|at| at.elapsed() >= RESCAN_GAP);
+    if config.enabled {
+        first_scan(visual, cx);
+        if regained && due && visual.library.is_some() {
+            request_scan(visual, cx);
+        }
+    }
 
     // Drain even while dark, or the Appearance page's readout never moves.
     if let Some(engine) = visual.engine.clone() {
@@ -666,7 +849,8 @@ fn paint(bounds: gpui::Bounds<gpui::Pixels>, window: &mut Window, cx: &mut App, 
         let swap = visual
             .driving
             .is_none_or(|driving| driving != player.entity_id() && visual.parked);
-        if visual.engine.is_none() || swap {
+        // The worker comes up on a library, so it waits for the first walk.
+        if visual.library.is_some() && (visual.engine.is_none() || swap) {
             start(visual, player, size, cx);
         }
     }
@@ -687,7 +871,7 @@ fn paint(bounds: gpui::Bounds<gpui::Pixels>, window: &mut Window, cx: &mut App, 
     let Some(engine) = visual.engine.clone() else {
         return;
     };
-    sync(visual, &engine, &config);
+    sync(visual, &engine, &config, cx);
 
     let fits = visual
         .targets
@@ -793,18 +977,17 @@ fn release(visual: &mut Visual, id: u64, window: &mut Window) {
 }
 
 fn start(visual: &mut Visual, player: &Entity<Player>, size: (u32, u32), cx: &App) {
-    if visual.library.is_none() {
-        visual.library = Some(scan_library());
-    }
-    let library = visual.library.clone().expect("just scanned");
+    let library = library(visual).clone();
     let config = settings::backdrop_visual();
     // Dropping joins the old thread, so two contexts are never alive at once.
     visual.engine = None;
     // The last preset goes in with the spawn so the worker doesn't shuffle first.
+    let preset = config.preset.clone().filter(|path| path.is_file());
+    visual.asked = preset.clone();
     let engine = Engine::spawn(EngineOptions {
         feed: player.read(cx).feed(),
         library,
-        preset: config.preset.clone().filter(|path| path.is_file()),
+        preset,
         fps: config.fps,
         width: size.0,
         height: size.1,
@@ -825,7 +1008,7 @@ fn start(visual: &mut Visual, player: &Entity<Player>, size: (u32, u32), cx: &Ap
     }
 }
 
-fn sync(visual: &mut Visual, engine: &Engine, config: &BackdropVisualConfig) {
+fn sync(visual: &mut Visual, engine: &Engine, config: &BackdropVisualConfig, cx: &mut App) {
     let want = Applied::of(config);
     let Some(had) = visual.applied.clone() else {
         visual.applied = Some(want);
@@ -850,26 +1033,29 @@ fn sync(visual: &mut Visual, engine: &Engine, config: &BackdropVisualConfig) {
         engine.send(Command::SetHardCut(want.hard_cuts));
     }
     if had.lists_gen != want.lists_gen {
-        // Only a folder edit rescans. A new favorite folds into the held library:
-        // this runs on the paint, and a pack walk per star would hang every window.
-        let library = library(visual);
-        let before = library.presets().len();
-        let mut grown = if library.roots() != settings::milkdrop_scan_roots().as_slice() {
-            scan_library()
+        // Only a folder edit walks again, and `landed` sends that library on.
+        // A new favorite folds into the held one, which stats the favorites
+        // alone.
+        let held = library(visual);
+        if held.roots() != settings::milkdrop_scan_roots().as_slice() {
+            request_scan(visual, cx);
         } else {
-            library.clone()
-        };
-        grown.extend(&settings::milkdrop_favorites());
-        if grown.presets().len() != before || grown.roots() != library.roots() {
-            set_library(visual, grown.clone());
-            let rotation = rotation(visual, config);
-            engine.send(Command::SetLibrary {
-                library: grown,
-                rotation,
-            });
-        } else if config.favorites_only {
-            let rotation = rotation(visual, config);
-            engine.send(Command::SetRotation(rotation));
+            let before = held.presets().len();
+            let mut grown = held.clone();
+            grown.extend(&settings::milkdrop_favorites());
+
+            if grown.presets().len() != before {
+                set_library(visual, grown.clone());
+                visual.scan_gen += 1;
+                let rotation = rotation(visual, config);
+                engine.send(Command::SetLibrary {
+                    library: grown,
+                    rotation,
+                });
+            } else if config.favorites_only {
+                let rotation = rotation(visual, config);
+                engine.send(Command::SetRotation(rotation));
+            }
         }
     } else if had.favorites_only != want.favorites_only
         || had.rotation_folder != want.rotation_folder
@@ -893,7 +1079,17 @@ fn drain(visual: &mut Visual, engine: &Engine, config: &BackdropVisualConfig, cx
                     cx.defer(move |_| Settings::update(move |s| s.backdrop_visual = noted));
                 }
                 rox_panels::milkdrop::thumbnails().loaded(&path);
+                // A pick that went up answers for the one before it that didn't.
+                if visual.asked.take_if(|asked| *asked == path).is_some() {
+                    visual.failed = None;
+                }
                 visual.current = Some(path);
+                wake(cx);
+            }
+            // Kept for the picker's tile and its header. A preset that runs
+            // gets no toast and no banner.
+            Event::PresetNote { path, kind, detail } => {
+                rox_panels::milkdrop::noted(&path, kind, detail);
                 wake(cx);
             }
             Event::PresetFailed { path, message } => {
@@ -901,9 +1097,64 @@ fn drain(visual: &mut Visual, engine: &Engine, config: &BackdropVisualConfig, cx
                     "milkdrop backdrop preset {} failed: {message}",
                     path.display()
                 );
+
+                // The pick was written down as the preset to come back to and
+                // shown as the one that's up. It never went up, so both go
+                // back to what the worker is still drawing.
+                let showing = engine.preset();
+                if config.preset.as_ref() == Some(&path) {
+                    let mut noted = config.clone();
+                    noted.preset = showing.clone();
+                    settings::note_backdrop_visual(noted.clone());
+                    cx.defer(move |_| Settings::update(move |s| s.backdrop_visual = noted));
+                }
+                visual.current = showing;
+
+                // Only a preset somebody asked for gets a word. The rotation
+                // passing a broken file moves on to another by itself.
+                if visual.asked.take_if(|asked| *asked == path).is_some() {
+                    let reason = failure_text(&path, &message);
+                    visual.failed = Some((path.clone(), reason.clone()));
+                    toast_failed(&path, reason, cx);
+                }
+
+                // A file that's gone is a list that's out of date.
+                if !path.is_file() {
+                    request_scan(visual, cx);
+                }
+                wake(cx);
             }
         }
     }
+}
+
+/// The backdrop has no surface of its own to say anything on, so this goes
+/// to the picker when it's open, where the pick was made, and otherwise to
+/// the window the user is in, with the way to the picker. One at a time: a
+/// second failure replaces the first.
+fn toast_failed(path: &Path, reason: String, cx: &mut App) {
+    let name = preset_label(path);
+
+    // Deferred: this runs inside a window's paint.
+    cx.defer(move |cx| {
+        let picker = crate::milkdrop_picker::window(cx);
+        let Some(origin) = picker
+            .or_else(|| cx.active_window())
+            .or_else(|| cx.windows().first().copied())
+        else {
+            return;
+        };
+
+        let mut toast = Toast::new(Tone::Warn, reason)
+            .title(rox_i18n::t!("milkdrop-preset-failed", name = name))
+            .key("milkdrop-backdrop-failed");
+        if picker.is_none() {
+            toast = toast.action(rox_i18n::t!("milkdrop-choose"), icons::SEARCH, |_, cx| {
+                crate::milkdrop_picker::open(Box::new(BackdropHost), cx)
+            });
+        }
+        toast.post(origin, cx);
+    });
 }
 
 #[cfg(test)]
@@ -941,7 +1192,37 @@ mod tests {
             duration: FADE,
             playing: true,
             held: true,
+            active: true,
         }
+    }
+
+    /// The shape of the issue #185 report: a preset dropped into the folder
+    /// while rox runs, which the backdrop's first scan never saw.
+    #[test]
+    fn a_rescan_takes_in_a_preset_dropped_in_after_the_first_scan() {
+        let dir = std::env::temp_dir().join(format!("rox-backdrop-rescan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Pack")).unwrap();
+        let roots = [dir.clone()];
+
+        let mut visual = Visual::default();
+        assert!(adopt(&mut visual, PresetLibrary::scan(&roots, None)));
+        assert!(library(&visual).is_empty());
+        assert!(folders(&mut visual).is_empty());
+
+        std::fs::write(dir.join("dropped.milk"), b"").unwrap();
+        std::fs::write(dir.join("Pack/nested.milk"), b"").unwrap();
+        assert!(adopt(&mut visual, PresetLibrary::scan(&roots, None)));
+        assert_eq!(
+            library(&visual).presets(),
+            &[dir.join("Pack/nested.milk"), dir.join("dropped.milk")]
+        );
+        assert_eq!(folders(&mut visual), &vec![dir.clone(), dir.join("Pack")]);
+
+        // An unchanged folder leaves the library, and so the worker, alone.
+        assert!(!adopt(&mut visual, PresetLibrary::scan(&roots, None)));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -972,6 +1253,7 @@ mod tests {
                 duration: FADE,
                 playing: false,
                 held: false,
+                active: false,
             },
         );
         assert_eq!(visual.wanted_size(now), Some((1920, 1080)));

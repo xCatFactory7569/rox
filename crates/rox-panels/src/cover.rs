@@ -38,6 +38,11 @@ const SPIN_RPM_MIN: f32 = 1.0;
 const SPIN_RPM_MAX: f32 = 60.0;
 const SPIN_RPM_DEFAULT: f32 = 10.0;
 
+/// The slider stops at [`SPIN_RPM_MAX`]; a typed speed goes up to this. At
+/// 1800 rpm a 60 Hz frame turns the disc half a revolution, past which the
+/// spin reads as still or backwards.
+const SPIN_RPM_TYPED_MAX: f32 = 1800.0;
+
 const SPIN_RAMP_MAX: f32 = 10.0;
 const SPIN_RAMP_DEFAULT: f32 = 2.0;
 
@@ -64,6 +69,53 @@ impl ArtPick {
     }
 }
 
+/// How art that isn't the panel's shape fills it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CoverFit {
+    #[default]
+    Letterbox,
+    Crop,
+    Stretch,
+}
+
+impl CoverFit {
+    fn object_fit(self) -> ObjectFit {
+        match self {
+            CoverFit::Letterbox => ObjectFit::Contain,
+            CoverFit::Crop => ObjectFit::Cover,
+            CoverFit::Stretch => ObjectFit::Fill,
+        }
+    }
+}
+
+/// Layouts saved before the crop option hold a `stretch` bool here, so that
+/// still reads: true is Stretch, false is Letterbox.
+impl<'de> Deserialize<'de> for CoverFit {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "lowercase")]
+        enum Named {
+            Letterbox,
+            Crop,
+            Stretch,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Stretch(bool),
+            Named(Named),
+        }
+
+        Ok(match Raw::deserialize(deserializer)? {
+            Raw::Stretch(true) | Raw::Named(Named::Stretch) => CoverFit::Stretch,
+            Raw::Stretch(false) | Raw::Named(Named::Letterbox) => CoverFit::Letterbox,
+            Raw::Named(Named::Crop) => CoverFit::Crop,
+        })
+    }
+}
+
 /// Re-exported because it's this panel's config vocabulary.
 pub use crate::discs::DiscStyle;
 
@@ -77,8 +129,8 @@ pub struct CoverConfig {
     pub art: ArtPick,
     #[serde(default)]
     pub align: Align,
-    #[serde(default)]
-    pub stretch: bool,
+    #[serde(default, alias = "stretch")]
+    pub fit: CoverFit,
     /// Applies when the panel shows a disc: the disc art slot, or any art in
     /// a disc style.
     #[serde(default)]
@@ -96,6 +148,12 @@ fn default_spin_rpm() -> f32 {
     SPIN_RPM_DEFAULT
 }
 
+/// Where `rpm` sits on the speed slider, past 1 for a typed speed above its
+/// range.
+fn spin_rpm_fraction(rpm: f32) -> f32 {
+    (rpm - SPIN_RPM_MIN) / (SPIN_RPM_MAX - SPIN_RPM_MIN)
+}
+
 fn default_spin_ramp() -> f32 {
     SPIN_RAMP_DEFAULT
 }
@@ -107,7 +165,7 @@ impl Default for CoverConfig {
             source: TrackSource::default(),
             art: ArtPick::default(),
             align: Align::default(),
-            stretch: false,
+            fit: CoverFit::Letterbox,
             spin: false,
             spin_rpm: SPIN_RPM_DEFAULT,
             spin_ramp: SPIN_RAMP_DEFAULT,
@@ -532,6 +590,19 @@ impl CoverArtPanel {
         ]
     }
 
+    fn fit_picks() -> [(SharedString, CoverFit); 3] {
+        [
+            (rox_i18n::t!("cover-fit-letterbox"), CoverFit::Letterbox),
+            (rox_i18n::t!("cover-fit-crop"), CoverFit::Crop),
+            (rox_i18n::t!("cover-fit-stretch"), CoverFit::Stretch),
+        ]
+    }
+
+    fn set_fit(&mut self, fit: CoverFit, cx: &mut Context<Self>) {
+        self.config.fit = fit;
+        cx.notify();
+    }
+
     fn config_menu(
         &self,
         menu: PopupMenu,
@@ -589,24 +660,29 @@ impl CoverArtPanel {
             submenu,
         ));
         let panel = cx.entity();
-        menu.separator()
-            .item(panel::check_row(
-                rox_i18n::t!("cover-stretch-to-fill"),
-                Some(icons::MAXIMIZE),
-                |this: &Self| this.config.stretch,
-                |this, cx| {
-                    this.config.stretch = !this.config.stretch;
-                    cx.notify();
-                },
-                &panel,
-            ))
-            .item(panel::check_row(
-                rox_i18n::t!("cover-spin-disc"),
-                Some(icons::REFRESH_CW),
-                |this: &Self| this.config.spin,
-                |this, cx| this.set_spin(!this.config.spin, cx),
-                &panel,
-            ))
+        let submenu = PopupMenu::build(window, cx, move |submenu, _, cx| {
+            panel::follow_panel(&panel, cx);
+            let mut submenu = submenu.check_side(gpui_component::Side::Right);
+            for (label, fit) in Self::fit_picks() {
+                submenu = submenu.item(panel::check_row(
+                    label,
+                    None,
+                    move |this: &Self| this.config.fit == fit,
+                    move |this, cx| this.set_fit(fit, cx),
+                    &panel,
+                ));
+            }
+            submenu
+        });
+        let menu = menu.item(PopupMenuItem::submenu(rox_i18n::t!("cover-fit"), submenu));
+        let panel = cx.entity();
+        menu.separator().item(panel::check_row(
+            rox_i18n::t!("cover-spin-disc"),
+            Some(icons::REFRESH_CW),
+            |this: &Self| this.config.spin,
+            |this, cx| this.set_spin(!this.config.spin, cx),
+            &panel,
+        ))
     }
 }
 
@@ -674,14 +750,20 @@ impl PanelSettings for CoverArtPanel {
             );
 
             let rows = rows.keyed(
-                "cover-stretch",
-                &["fit", "fill", "aspect", "ratio"],
-                panel::toggle(
-                    self.config.stretch,
-                    |this: &mut Self, on, cx| {
-                        this.config.stretch = on;
-                        cx.notify();
-                    },
+                "cover-fit",
+                &[
+                    "fit",
+                    "fill",
+                    "crop",
+                    "stretch",
+                    "letterbox",
+                    "aspect",
+                    "ratio",
+                ],
+                panel::choices_shared(
+                    &Self::fit_picks(),
+                    self.config.fit,
+                    |this: &mut Self, fit, cx| this.set_fit(fit, cx),
                     cx,
                 ),
             );
@@ -713,13 +795,12 @@ impl PanelSettings for CoverArtPanel {
             );
 
             rows.when(spin, |rows| {
-                let rpm = ((self.config.spin_rpm - SPIN_RPM_MIN) / (SPIN_RPM_MAX - SPIN_RPM_MIN))
-                    .clamp(0., 1.);
+                let rpm = spin_rpm_fraction(self.config.spin_rpm).clamp(0., 1.);
                 let ramp = (self.config.spin_ramp / SPIN_RAMP_MAX).clamp(0., 1.);
                 rows.keyed(
                     "cover-spin-speed",
                     &["rpm", "speed"],
-                    panel::value_slider_edit(
+                    panel::value_slider_edit_over(
                         &self.rpm_scrub,
                         &self.value_edit,
                         rpm,
@@ -728,7 +809,8 @@ impl PanelSettings for CoverArtPanel {
                             rox_i18n::format::format_int(self.config.spin_rpm.round() as i64)
                         ),
                         format!("{}", self.config.spin_rpm.round() as u32),
-                        |v| (v - SPIN_RPM_MIN) / (SPIN_RPM_MAX - SPIN_RPM_MIN),
+                        spin_rpm_fraction(SPIN_RPM_TYPED_MAX),
+                        spin_rpm_fraction,
                         |this: &mut Self, fraction, cx| {
                             this.config.spin_rpm =
                                 (SPIN_RPM_MIN + fraction * (SPIN_RPM_MAX - SPIN_RPM_MIN)).round();
@@ -876,7 +958,7 @@ fn layer(
     opacity: f32,
     align: Align,
     rounding: Option<f32>,
-    stretch: bool,
+    fit: CoverFit,
 ) -> AnyElement {
     let base = justify(
         div()
@@ -949,9 +1031,9 @@ fn layer(
                 ),
             )
         }
-        Slide::Live(image, _) if stretch => base.child(
+        Slide::Live(image, _) if fit != CoverFit::Letterbox => base.child(
             img(image.clone())
-                .object_fit(ObjectFit::Fill)
+                .object_fit(fit.object_fit())
                 .size_full()
                 .when_some(rounding, |d, radius| d.rounded(px(radius))),
         ),
@@ -967,7 +1049,7 @@ fn layer(
                 ),
             )
         }
-        // Spun on the GPU. A disc keeps its circle, so the stretch and the
+        // Spun on the GPU. A disc keeps its circle, so the fit and the
         // rounding don't apply.
         Slide::Art(_, _, Some(disc)) => {
             let disc = disc.clone();
@@ -993,10 +1075,11 @@ fn layer(
             )
         }
         // The frame hugs the letterboxed fit so the alignment has something
-        // to place. Stretch drops the ratio and the alignment.
-        Slide::Art(image, _, None) if stretch => base.child(
+        // to place. Crop and stretch fill the panel, so they drop the ratio
+        // and the alignment.
+        Slide::Art(image, _, None) if fit != CoverFit::Letterbox => base.child(
             img(image.clone())
-                .object_fit(ObjectFit::Fill)
+                .object_fit(fit.object_fit())
                 .size_full()
                 .when_some(rounding, |d, radius| d.rounded(px(radius))),
         ),
@@ -1074,7 +1157,9 @@ impl CoverArtPanel {
         let shape = match &self.to {
             Slide::Blank => 0.0,
             Slide::Empty | Slide::Disc | Slide::Radio | Slide::Art(_, _, Some(_)) => 1.0,
-            Slide::Art(_, _, None) | Slide::Live(..) if self.config.stretch => -1.0,
+            Slide::Art(_, _, None) | Slide::Live(..) if self.config.fit != CoverFit::Letterbox => {
+                -1.0
+            }
             Slide::Art(_, ratio, None) | Slide::Live(_, ratio) => *ratio,
         };
         panel::shader::note_content_shape(cx.entity().entity_id(), shape);
@@ -1110,13 +1195,13 @@ impl CoverArtPanel {
         let angle = self.angle;
         let align = self.config.align;
         let rounding = self.config.chrome.theme.rounding;
-        let stretch = self.config.stretch;
+        let fit = self.config.fit;
         // The layers go in an inner wrapper: absolute insets resolve against
         // the container minus its border only, so the theme's padding on the
         // root would never apply to them.
         let inner = div().size_full().relative();
         let inner = if u >= 1.0 {
-            inner.child(layer(&self.to, angle, 1.0, align, rounding, stretch))
+            inner.child(layer(&self.to, angle, 1.0, align, rounding, fit))
         } else {
             // Hold outgoing art at full under incoming art so a same-art
             // change never dips toward the background. A disc bake or a
@@ -1127,8 +1212,8 @@ impl CoverArtPanel {
                 1.0 - u
             };
             inner
-                .child(layer(&self.from, angle, floor, align, rounding, stretch))
-                .child(layer(&self.to, angle, u, align, rounding, stretch))
+                .child(layer(&self.from, angle, floor, align, rounding, fit))
+                .child(layer(&self.to, angle, u, align, rounding, fit))
         };
         div()
             .size_full()
@@ -1157,12 +1242,57 @@ mod tests {
             assert!(back.source == config.source, "{key}");
             assert!(back.art == config.art, "{key}");
             assert!(back.align == config.align, "{key}");
-            assert_eq!(back.stretch, config.stretch, "{key}");
+            assert_eq!(back.fit, config.fit, "{key}");
             assert_eq!(back.spin, config.spin, "{key}");
             assert_eq!(back.spin_rpm, config.spin_rpm, "{key}");
             assert_eq!(back.spin_ramp, config.spin_ramp, "{key}");
             assert!(back.disc_style == config.disc_style, "{key}");
             assert!(back.chrome.title.is_none(), "{key}");
         }
+    }
+
+    #[test]
+    fn a_saved_stretch_bool_still_loads_as_its_fit() {
+        let load = |value: serde_json::Value| -> CoverConfig {
+            panel::config_from_info(&rox_dock::PanelInfo::panel(value))
+        };
+
+        assert_eq!(
+            load(serde_json::json!({ "stretch": true })).fit,
+            CoverFit::Stretch
+        );
+        assert_eq!(
+            load(serde_json::json!({ "stretch": false })).fit,
+            CoverFit::Letterbox
+        );
+        assert_eq!(load(serde_json::json!({})).fit, CoverFit::Letterbox);
+
+        let crop = CoverConfig {
+            fit: CoverFit::Crop,
+            ..CoverConfig::default()
+        };
+        assert_eq!(
+            load(serde_json::to_value(&crop).unwrap()).fit,
+            CoverFit::Crop
+        );
+    }
+
+    #[test]
+    fn a_typed_spin_speed_past_the_slider_survives_a_reload() {
+        let fast = CoverConfig {
+            spin_rpm: 600.0,
+            ..CoverConfig::default()
+        };
+        let info = rox_dock::PanelInfo::panel(serde_json::to_value(&fast).unwrap());
+        let back: CoverConfig = panel::config_from_info(&info);
+        assert_eq!(back.spin_rpm, 600.0);
+
+        // What the typed entry commits for 600, through the slider's mapping.
+        let fraction = spin_rpm_fraction(600.0);
+        assert!(fraction > 1.0 && fraction <= spin_rpm_fraction(SPIN_RPM_TYPED_MAX));
+        assert_eq!(
+            (SPIN_RPM_MIN + fraction * (SPIN_RPM_MAX - SPIN_RPM_MIN)).round(),
+            600.0
+        );
     }
 }

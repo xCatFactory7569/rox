@@ -309,6 +309,11 @@ head-piece-tracks = Titel
 head-piece-time = Dauer
 head-piece-spacer = Abstand
 head-piece-divider = Trenner
+piece-length-stretch = Gedehnt
+piece-length-small = Klein
+piece-length-medium = Mittel
+piece-length-large = Groß
+piece-length-bar = Strich
 head-piece-art = Cover
 head-unknown = Unbekannt
 status-item-count = Anzahl
@@ -668,7 +673,7 @@ library-group-search-results = Suchergebnisse gruppieren
 library-compact-plays = Kompakte Wiedergaben
     .description = Die Wiedergabespalte als kleine Zahl mit einem Strich daneben
 library-line-height = Zeilenhöhe
-    .description = Eine Kopfzeile; Blöcke nehmen sich die Zeilen, die sie brauchen, unabhängig von den Titelzeilen
+    .description = Eine Kopfzeile; der Block und sein Cover wachsen mit, unabhängig von den Titelzeilen
 library-text-size = Textgröße
     .description = Der Text der Kopfzeilen, unabhängig von der Zeilenhöhe, sodass das Cover allein wächst
 library-flush-background = Bündiger Hintergrund
@@ -686,13 +691,13 @@ library-stripes = Abwechselnde Hervorhebung
     .description = Jede zweite Titelzeile tönen, damit sich eine lange Liste leichter überfliegen lässt
 library-row-borders = Zeilenlinien
     .description = Die Haarlinie unter jeder Titelzeile
-library-art-description = Die Kachel der ausgeklappten Kopfzeilen: das Cover, das Porträt des Interpreten oder das Genre-Bild
+library-art-description = Die Kachel der ausgeklappten Kopfzeilen: das Cover, das Porträt des Interpreten oder das Genre-Bild. Sie ist so hoch wie der Kopf, ihre Größe bestimmen also die Kopfzeilen auf der Seite Layout und die Zeilenhöhe
 library-art-rounding = Cover-Rundung
     .description = Die Ecken des Covers abrunden
 library-art-position = Cover-Position
     .description = Auf welcher Seite des Blocks die Kachel der ausgeklappten Kopfzeilen steht
 library-art-margin = Cover-Abstand
-    .description = Die Kachel im Block einrücken; sie schrumpft, um quadratisch zu bleiben
+    .description = Die Kachel einrücken, die so hoch ist wie die Kopfzeilen; deren Höhe stellt die Zeilenhöhe ein
 library-circular-portraits = Runde Porträts
     .description = Nach Interpret gruppiert, die Kacheln auf den vollen Kreis der Wand runden statt auf den Rundungsregler
 library-genre-face = Genre-Bild
@@ -725,6 +730,8 @@ stations-empty = Finde einen im Verzeichnis oder pflege deine Liste in den Einst
 stations-on-air = Auf Sendung
 stations-clocks = Zeit in diesem Titel und auf diesem Sender
 stations-homepage = Website öffnen
+stations-copy-url = Stream-URL kopieren
+stations-copy-url-count = { $count } Stream-URLs kopieren
 
 ## Station directory
 
@@ -1016,6 +1023,7 @@ settings-audio-transport = Transport
 ## Settings: integrations
 settings-integrations-discord-enable = Rich Presence aktivieren
     .description = rox-Aktivität auf Discord zeigen, während Musik läuft
+settings-integrations-discord-art-intro = Discord kann keine Bilder von diesem Computer zeigen, deshalb wird das Cover der Karte online anhand der Tags gesucht, über die Dienste unter Anbieter, Cover. Es kann vom Bild in rox abweichen. Ohne passenden Treffer, oder wenn alle Dienste aus sind, zeigt die Karte das rox-Symbol
 settings-integrations-discord-first-line = Erste Zeile
     .description = Die erste Zeile der Karte, unter rox, und was die Mitgliederliste standardmäßig wiederholt
 settings-integrations-discord-hover-line = Cover-Tooltip
@@ -1210,6 +1218,8 @@ settings-library-write-stored = Gespeichertes in die Dateien schreiben
     .description = Die drei Speichereinstellungen gelten nur für den nächsten Schreibvorgang, also steckt alles, was vor einer Umstellung auf Tags gespeichert wurde, weiterhin allein in rox. Das hier schreibt die Songtexte, Verstärkungen, Beschreibungen und Tempi, die rox bereits gespeichert hat, in die Dateien selbst, damit ein anderer Player, der den Ordner liest, sie sieht. Nichts wird neu berechnet
 settings-show-readings = Lesungen anzeigen
     .description = Die romanisierte Lesung hinter einen Namen setzen, der in einer Schrift steht, die dieses Alphabet nicht aussprechen kann: 秋ノ風 (Aki no kaze). Die Lesung ist der Sortiername, den der Wert ohnehin trägt, also zeigt ein Name ohne einen nichts, und ein lateinischer Name bekommt nie eine
+settings-track-leading-zero = Führende Null bei Titelnummern
+    .description = 01 schreiben, wo das Tag 1 sagt, in der #-Spalte der Bibliothek, in der Titelinfo und überall sonst, wo eine Titelnummer steht
 
 ## Settings: MCP
 settings-mcp-client-config = Client-Konfiguration
@@ -2277,6 +2287,14 @@ keymap-rename-track = Titel umbenennen
     .description = Bearbeitet den Namen des zuletzt in einer Liste gewählten Titels
 keymap-trash-selection = Auswahl in den Papierkorb
     .description = Fragt, ob die Dateien der zuletzt in einer Liste gewählten Titel in den Papierkorb des Systems verschoben werden sollen
+keymap-edit-tags = Tags bearbeiten
+    .description = Öffnet den Tag-Editor für die zuletzt in einer Liste gewählten Titel
+keymap-play-next = Als Nächstes spielen
+    .description = Reiht die zuletzt in einer Liste gewählten Titel direkt nach dem laufenden ein
+keymap-add-to-queue = Zur Warteschlange hinzufügen
+    .description = Reiht die zuletzt in einer Liste gewählten Titel hinter den bereits wartenden ein
+keymap-jump-to-playing = Zum laufenden Titel springen
+    .description = Scrollt zum laufenden Titel. Das fokussierte Panel springt, wenn es das kann, sonst jedes Panel im Fenster
 keymap-volume-up = Lauter
     .description = Erhöht die Lautstärke um eine Stufe
 keymap-volume-down = Leiser
@@ -2807,9 +2825,11 @@ cover-spin-ramp = Anlauf
     .description = Wie lange die CD braucht, um auf volle Drehzahl zu kommen, und um wieder auszulaufen
 cover-spin-speed = Drehzahl
     .description = Volle Drehzahl, in Umdrehungen pro Minute
-cover-stretch = Strecken
-    .description = Das Panel füllen, das Seitenverhältnis des Bildes ignorieren
-cover-stretch-to-fill = Zum Füllen strecken
+cover-fit = Einpassung
+    .description = Einpassen zeigt das ganze Bild; Zuschneiden füllt das Panel und schneidet den Überstand ab; Strecken füllt es und ignoriert das Seitenverhältnis
+cover-fit-crop = Zuschneiden
+cover-fit-letterbox = Einpassen
+cover-fit-stretch = Strecken
 cover-title = Cover
 cover-preset-turntable = Plattenspieler
 cover-preset-cd-player = CD-Player
@@ -3931,8 +3951,6 @@ track-info-track-scrobbles = Titel-Scrobbles: { $count }
 track-info-scrobble-style-text = Text
 track-info-scrobble-style-badge = Plakette
 track-info-scrobble-style-labelled = Beschriftete Plakette
-track-info-divider-stretch = Gedehnt
-track-info-divider-bar = Strich
 track-info-badge-artist = Interpret
 track-info-badge-track = Titel
 track-info-row-size = Größe von Zeile { $number }
@@ -4224,7 +4242,15 @@ milkdrop-tuning = Feinabstimmung
 milkdrop-roots = Preset-Ordner
 milkdrop-add-root = Ordner hinzufügen
 milkdrop-remove-root = Entfernen
-milkdrop-folder = Wo rox sucht
+milkdrop-roots-note = Jedes Milkdrop-Panel und der Hintergrund lesen Presets aus diesen Ordnern. Entfernen nimmt einen Ordner aus dieser Liste, seine Dateien bleiben auf der Festplatte.
+milkdrop-root-builtin = Eigener Ordner von rox
+milkdrop-root-count = { $count ->
+    [one] { $count } Preset
+   *[other] { $count } Presets
+}
+milkdrop-root-missing = Ordner nicht gefunden
+milkdrop-open-root = Öffnen
+milkdrop-manage-folders = Ordner verwalten...
 milkdrop-filter-presets = Presets filtern
 milkdrop-preset-count = { $count } von { $total } Presets
 milkdrop-locked = Preset sperren
@@ -4305,6 +4331,24 @@ milkdrop-preset-ambient = Ambient
 milkdrop-preset-party = Party
 milkdrop-preset-browse = Stöbern
 milkdrop-preset-low-power = Stromsparen
+milkdrop-skipped = { $count ->
+    [one] { $count } Datei in deinen Preset-Ordnern ist kein Preset, das rox abspielen kann: { $kinds }
+   *[other] { $count } Dateien in deinen Preset-Ordnern sind keine Presets, die rox abspielen kann: { $kinds }
+}
+milkdrop-skipped-archive = Entpack ein Archiv in den Ordner, dann werden die Presets darin aufgelistet.
+milkdrop-empty-picker = rox spielt Milkdrop-Presets ab, das sind .milk-Dateien. Leg sie in den Preset-Ordner, einzeln oder in eigenen Unterordnern, oder füg einen Ordner hinzu, in dem du sie schon hast. Sie werden aufgelistet, sobald du zu diesem Fenster zurückkommst.
+milkdrop-scanning = Suche nach Presets...
+milkdrop-preset-failed = { $name } wurde nicht geladen
+milkdrop-preset-missing = Die Datei liegt nicht mehr in ihrem Ordner.
+milkdrop-empty-panel = Noch keine Presets. Klick hier, um welche hinzuzufügen.
+milkdrop-note-warp = Sein Warp-Shader ließ sich nicht kompilieren, deshalb läuft es ohne ihn.
+milkdrop-note-composite = Sein Composite-Shader ließ sich nicht kompilieren, deshalb läuft es mit einem einfachen.
+milkdrop-note-texture = { $count ->
+    [one] Es nutzt eine Textur namens { $names }, die nicht in deinem Texturordner liegt.
+   *[other] Es nutzt Texturen namens { $names }, die nicht in deinem Texturordner liegen.
+}
+milkdrop-note-texture-where = rox sucht in { $folder } und in jedem Ordner namens textures in deinen Preset-Ordnern nach einer .jpg-, .png-, .bmp-, .tga- oder .dds-Datei mit diesem Namen.
+milkdrop-open-textures = Texturordner öffnen
 
 ## Source browser
 

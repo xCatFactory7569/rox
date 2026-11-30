@@ -21,6 +21,7 @@ use rox_milkdrop_sys as pm;
 use crate::context::{self, HeadlessGl};
 use crate::gl::{self, Gl};
 use crate::library::Shuffle;
+use crate::notes::{Ledger, NoteKind};
 use crate::{Command, EngineOptions, Event, Frame, PresetLibrary, Rotation, Shared, Status};
 
 /// The floor stops a mid-drag sliver producing a degenerate FBO; the ceiling
@@ -36,6 +37,37 @@ const DEFAULT_BEAT_SENSITIVITY: f32 = 1.0;
 /// without a limit the panel sits black with a warning per frame.
 const MAP_MISS_LIMIT: u32 = 30;
 
+/// Refused loads in a row before the timed switch is left waiting. Past it
+/// a rotation of nothing but broken presets goes quiet instead of failing a
+/// load, and logging it, every frame.
+const REFUSED_RUN_LIMIT: u32 = 16;
+
+/// Picks one advance makes before giving up, so Next or the first preset at
+/// startup landing on a broken file is still a preset on screen.
+const ADVANCE_TRIES: u32 = 4;
+
+/// Added to projectM's soft cut time before a frame's log lines count for
+/// the incoming preset alone. The blend ends on projectM's clock, read a
+/// frame before the load. Half a second covers that frame at any rate the
+/// worker runs at.
+const BLEND_SLACK: Duration = Duration::from_millis(500);
+
+/// projectM's own default, for a soft cut time it reports as nonsense.
+const BLEND_DEFAULT: Duration = Duration::from_secs(3);
+
+thread_local! {
+    /// This thread's reading of projectM's log, on a worker's thread only.
+    /// The log callback is one per process and runs on the thread that
+    /// called into projectM, so each worker reads its own engine's lines
+    /// and no other's: not the backdrop's, a panel's or a thumbnailer's.
+    static LEDGER: std::cell::RefCell<Option<Ledger>> = const { std::cell::RefCell::new(None) };
+}
+
+/// None off a worker's thread.
+fn with_ledger<R>(read: impl FnOnce(&mut Ledger) -> R) -> Option<R> {
+    LEDGER.with(|ledger| ledger.try_borrow_mut().ok()?.as_mut().map(read))
+}
+
 /// Boxed and kept alive as long as the instance: projectM holds the pointer.
 #[derive(Default)]
 struct Callbacks {
@@ -47,6 +79,7 @@ pub(crate) fn run(options: EngineOptions, commands: Receiver<Command>, shared: A
     // Counted in before the context exists and out after it's gone, so every
     // GL call sits inside the count. See `exit_guard`.
     exit_guard::enter();
+    LEDGER.with(|ledger| *ledger.borrow_mut() = Some(Ledger::default()));
     match Worker::start(options, shared.clone()) {
         // The worker's drop is the GL teardown, so `leave` comes after the match.
         Ok(mut worker) => worker.run(&commands),
@@ -91,6 +124,9 @@ struct Worker {
     /// So Previous and Next mean back and forward, like a browser.
     trail: Trail,
     preset: Option<PathBuf>,
+    refused_run: u32,
+    /// How long a smooth load draws two presets for, slack included.
+    blend: Duration,
     readback_micros: u64,
     locked: bool,
     paused: bool,
@@ -131,6 +167,8 @@ impl Worker {
 
         let mut targets = Targets::default();
         let max_pcm_frames = unsafe { pm::projectm_pcm_get_max_samples() }.max(1) as usize;
+        let soft_cut = unsafe { pm::projectm_get_soft_cut_duration(instance) };
+        let blend = Duration::try_from_secs_f64(soft_cut).unwrap_or(BLEND_DEFAULT) + BLEND_SLACK;
 
         unsafe {
             pm::projectm_set_window_size(instance, width as usize, height as usize);
@@ -184,6 +222,8 @@ impl Worker {
             cursor,
             current: None,
             preset: None,
+            refused_run: 0,
+            blend,
             readback_micros: 0,
             locked: false,
             paused: false,
@@ -192,10 +232,10 @@ impl Worker {
             seq: 0,
         };
 
-        // With nothing to load, projectM renders its built-in idle preset.
-        if let Some(path) = options.preset {
-            worker.load(path, false);
-        } else if !worker.library.is_empty() {
+        // With nothing to load, projectM renders its built-in idle preset. A
+        // saved preset it refuses is no reason to sit on that one.
+        let restored = options.preset.is_some_and(|path| worker.load(path, false));
+        if !restored && !worker.library.is_empty() {
             worker.advance(false);
         }
         worker.publish_status();
@@ -237,6 +277,9 @@ impl Worker {
                 self.shared.set_status(Status::Failed(message));
                 return;
             }
+            // Before the callbacks: a switch they start opens the next
+            // preset's window, and this frame was the last one's.
+            self.drain_notes();
             self.drain_callbacks();
         }
     }
@@ -257,7 +300,9 @@ impl Worker {
                     pm::projectm_set_window_size(self.instance, width as usize, height as usize)
                 };
             }
-            Command::LoadPreset { path, smooth } => self.load(path, smooth),
+            Command::LoadPreset { path, smooth } => {
+                self.load(path, smooth);
+            }
             // Explicit Next and Previous ignore the lock, which is about the
             // visual not changing on its own; refusing them looks broken. The
             // automatic paths check it (`drain_callbacks`, and
@@ -448,23 +493,54 @@ impl Worker {
         }
     }
 
-    fn drain_callbacks(&mut self) {
+    fn drain_failures(&mut self) {
         for (path, message) in self.callbacks.failures.borrow_mut().drain(..) {
             log::warn!("milkdrop preset {} failed: {message}", path.display());
             self.shared
                 .push_event(Event::PresetFailed { path, message });
         }
+    }
+
+    /// What the frame just rendered logged, for the preset on screen.
+    fn drain_notes(&mut self) {
+        let logged = with_ledger(|ledger| ledger.rendered(Instant::now())).flatten();
+        let Some((path, notes)) = logged else {
+            return;
+        };
+
+        log_notes(&path, &notes);
+        self.shared.push_events(note_events(&path, notes));
+    }
+
+    fn drain_callbacks(&mut self) {
+        self.drain_failures();
         if let Some(hard_cut) = self.callbacks.switch_requested.take()
             && !self.locked
         {
+            let refused = self.refused_run;
             self.advance(!hard_cut);
+
+            // projectM asks for a timed switch once and waits for a load to
+            // start before it asks again. A load it refused never starts, so
+            // a rotation that lands on broken files would stop for good.
+            // Setting the lock again is the one call that clears that wait.
+            if self.refused_run > refused && self.refused_run < REFUSED_RUN_LIMIT {
+                unsafe { pm::projectm_set_preset_locked(self.instance, self.locked) };
+            }
         }
     }
 
-    /// The one path Next and the timed switch share, so they walk the same set.
+    /// The one path Next and the timed switch share, so they walk the same
+    /// set. A pick projectM refuses is passed over for another.
     fn advance(&mut self, smooth: bool) {
-        if let Some(slot) = self.shuffle.pick(self.rotation.len(), self.current_slot()) {
-            self.load_index(self.rotation[slot], smooth);
+        for _ in 0..ADVANCE_TRIES {
+            let Some(slot) = self.shuffle.pick(self.rotation.len(), self.current_slot()) else {
+                return;
+            };
+            if self.load_index(self.rotation[slot], smooth) || self.refused_run >= REFUSED_RUN_LIMIT
+            {
+                return;
+            }
         }
     }
 
@@ -493,24 +569,28 @@ impl Worker {
     }
 
     /// A preset outside the scanned roots still loads (the panel restores one this way).
-    fn load(&mut self, path: PathBuf, smooth: bool) {
+    fn load(&mut self, path: PathBuf, smooth: bool) -> bool {
         match self.library.index_of(&path) {
             Some(index) => self.load_index(index, smooth),
             None => self.load_path(path, smooth),
         }
     }
 
-    fn load_index(&mut self, index: usize, smooth: bool) {
+    fn load_index(&mut self, index: usize, smooth: bool) -> bool {
         let Some(path) = self.library.presets().get(index).cloned() else {
-            return;
+            return false;
         };
         self.current = Some(index);
-        self.load_path(path, smooth);
+        self.load_path(path, smooth)
     }
 
-    fn load_path(&mut self, path: PathBuf, smooth: bool) {
-        self.trail.record(path.clone());
-        self.play(path, smooth);
+    /// A refused preset stays off the trail, so Previous never steps onto it.
+    fn load_path(&mut self, path: PathBuf, smooth: bool) -> bool {
+        let loaded = self.play(path.clone(), smooth);
+        if loaded {
+            self.trail.record(path);
+        }
+        loaded
     }
 
     /// Load without recording. The index lookup keeps the next timed switch
@@ -520,18 +600,50 @@ impl Worker {
         self.play(path, smooth);
     }
 
-    fn play(&mut self, path: PathBuf, smooth: bool) {
+    /// False when projectM refused the file. Its failure callback runs inside
+    /// the load call, so the answer is in by the time the call returns.
+    fn play(&mut self, path: PathBuf, smooth: bool) -> bool {
         let Ok(c_path) = CString::new(path.as_os_str().as_encoded_bytes()) else {
             log::warn!(
                 "milkdrop preset path has an interior nul: {}",
                 path.display()
             );
-            return;
+            return false;
         };
+
+        let failures = self.callbacks.failures.borrow().len();
+        with_ledger(|ledger| ledger.begin(path.clone()));
         unsafe { pm::projectm_load_preset_file(self.instance, c_path.as_ptr(), smooth) };
-        self.shared.push_event(Event::PresetChanged(path.clone()));
+        let up = self.callbacks.failures.borrow().len() == failures;
+
+        // The load compiled the shaders and looked the textures up before it
+        // returned, so what projectM logged inside the call is this preset's.
+        let blend = if smooth { self.blend } else { Duration::ZERO };
+        let notes =
+            with_ledger(|ledger| ledger.loaded(up, blend, Instant::now())).unwrap_or_default();
+        if !up {
+            self.refused();
+            return false;
+        }
+
+        self.refused_run = 0;
+        log_notes(&path, &notes);
+        let changed = std::iter::once(Event::PresetChanged(path.clone()));
+        self.shared
+            .push_events(changed.chain(note_events(&path, notes)));
         self.preset = Some(path);
         self.publish_status();
+        true
+    }
+
+    /// The preset that was up stays up, and stays the current one.
+    fn refused(&mut self) {
+        self.drain_failures();
+        self.current = self
+            .preset
+            .as_deref()
+            .and_then(|path| self.library.index_of(path));
+        self.refused_run += 1;
     }
 
     fn publish_status(&self) {
@@ -674,6 +786,26 @@ impl Targets {
     }
 }
 
+fn note_events(
+    path: &std::path::Path,
+    notes: Vec<(NoteKind, String)>,
+) -> impl Iterator<Item = Event> {
+    notes
+        .into_iter()
+        .map(move |(kind, detail)| Event::PresetNote {
+            path: path.to_path_buf(),
+            kind,
+            detail,
+        })
+}
+
+/// projectM's own lines don't say which preset they're about.
+fn log_notes(path: &std::path::Path, notes: &[(NoteKind, String)]) {
+    for (kind, _) in notes {
+        log::info!("milkdrop preset {} is up, but {kind}", path.display());
+    }
+}
+
 fn version_string() -> String {
     unsafe {
         let raw = pm::projectm_get_version_string();
@@ -773,7 +905,9 @@ fn forward_projectm_log() {
 }
 
 /// Fatal and error both map to `error`: they're what a black panel's log
-/// needs.
+/// needs. On a worker's thread the line goes through its ledger first, and
+/// one projectM repeats on every frame (a shape's missing image) is logged
+/// once per load instead of sixty times a second.
 unsafe extern "C" fn on_log(
     message: *const c_char,
     level: pm::projectm_log_level,
@@ -784,6 +918,11 @@ unsafe extern "C" fn on_log(
     }
 
     let message = unsafe { CStr::from_ptr(message) }.to_string_lossy();
+    let message = message.trim_end();
+    if with_ledger(|ledger| ledger.take_line(message)) == Some(false) {
+        return;
+    }
+
     let level = match level {
         pm::PROJECTM_LOG_LEVEL_FATAL | pm::PROJECTM_LOG_LEVEL_ERROR => log::Level::Error,
         pm::PROJECTM_LOG_LEVEL_WARN => log::Level::Warn,
@@ -791,7 +930,7 @@ unsafe extern "C" fn on_log(
         _ => log::Level::Debug,
     };
 
-    log::log!(level, "projectm: {}", message.trim_end());
+    log::log!(level, "projectm: {message}");
 }
 
 /// Never use `user_data`: projectM's resolver keeps the first pointer for the
@@ -934,6 +1073,12 @@ mod tests {
     fn touch(path: &std::path::Path) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, b"").unwrap();
+    }
+
+    /// The least projectM takes for a preset. An empty file it refuses.
+    fn preset(path: &std::path::Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "[preset00]\nfDecay=0.96\n").unwrap();
     }
 
     #[test]
@@ -1199,18 +1344,17 @@ mod tests {
         );
     }
 
-    /// Every switch lands inside the narrowed folder. The presets are empty
-    /// files projectM refuses; the test is about which paths get chosen.
+    /// Every switch lands inside the narrowed folder.
     #[test]
     #[cfg_attr(not(target_os = "linux"), ignore = "needs a GL driver")]
     fn a_rotation_keeps_every_switch_inside_the_folder() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         for name in ["a.milk", "b.milk", "c.milk"] {
-            touch(&root.join("Dancer").join(name));
+            preset(&root.join("Dancer").join(name));
         }
         for name in ["d.milk", "e.milk", "f.milk"] {
-            touch(&root.join("Fractal").join(name));
+            preset(&root.join("Fractal").join(name));
         }
 
         let library = PresetLibrary::scan(&[root.to_path_buf()], None);
@@ -1293,9 +1437,8 @@ mod tests {
     #[cfg_attr(not(target_os = "linux"), ignore = "needs a GL driver")]
     fn a_rescanned_library_reaches_a_worker_that_started_empty() {
         let dir = tempfile::tempdir().unwrap();
-        // projectM rejects these; the test is about what the worker asks for.
         for name in ["a.milk", "b.milk"] {
-            std::fs::write(dir.path().join(name), "").unwrap();
+            preset(&dir.path().join(name));
         }
 
         let engine = Engine::spawn(EngineOptions {
@@ -1335,7 +1478,7 @@ mod tests {
                 .into_iter()
                 .find_map(|event| match event {
                     Event::PresetChanged(path) => Some(path),
-                    Event::PresetFailed { .. } => None,
+                    Event::PresetFailed { .. } | Event::PresetNote { .. } => None,
                 });
             if let Some(path) = found {
                 break path;
@@ -1360,7 +1503,7 @@ mod tests {
     fn a_locked_engine_still_takes_an_explicit_preset_change() {
         let dir = tempfile::tempdir().unwrap();
         for name in ["a.milk", "b.milk", "c.milk"] {
-            std::fs::write(dir.path().join(name), "").unwrap();
+            preset(&dir.path().join(name));
         }
 
         let engine = Engine::spawn(EngineOptions {
@@ -1423,7 +1566,7 @@ mod tests {
     fn a_worker_spawned_with_a_preset_comes_up_on_it_without_a_shuffle_first() {
         let dir = tempfile::tempdir().unwrap();
         for name in ["a.milk", "b.milk", "c.milk"] {
-            std::fs::write(dir.path().join(name), "").unwrap();
+            preset(&dir.path().join(name));
         }
         let restore = dir.path().join("b.milk");
 
@@ -1458,7 +1601,7 @@ mod tests {
             .into_iter()
             .filter_map(|event| match event {
                 Event::PresetChanged(path) => Some(path),
-                Event::PresetFailed { .. } => None,
+                Event::PresetFailed { .. } | Event::PresetNote { .. } => None,
             })
             .collect();
         assert_eq!(
@@ -1466,5 +1609,224 @@ mod tests {
             vec![restore],
             "the restored preset should be the one and only load at start"
         );
+    }
+
+    /// A refused file is reported and nothing else: no change event, the
+    /// preset that was up still up. A timed switch that lands on it asks
+    /// again, where projectM alone would wait forever for a load that never
+    /// started.
+    #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "needs a GL driver")]
+    fn a_refused_preset_leaves_the_last_one_up_and_the_rotation_asking() {
+        let dir = tempfile::tempdir().unwrap();
+        let good = dir.path().join("good.milk");
+        let broken = dir.path().join("broken.milk");
+        preset(&good);
+        touch(&broken);
+
+        let engine = Engine::spawn(EngineOptions {
+            feed: Arc::new(rox_viz::AudioFeed::new()),
+            library: PresetLibrary::scan(&[dir.path().to_path_buf()], None),
+            preset: Some(good.clone()),
+            fps: 60,
+            width: 64,
+            height: 64,
+        });
+        engine.send(Command::SetPresetDuration(3600.0));
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match engine.status() {
+                Status::Running { .. } => break,
+                Status::Failed(message) => {
+                    eprintln!("no usable OpenGL here, skipping: {message}");
+                    return;
+                }
+                Status::Starting => {
+                    assert!(Instant::now() < deadline, "the engine never came up");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        engine.take_events();
+
+        engine.send(Command::LoadPreset {
+            path: broken.clone(),
+            smooth: false,
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        let events = engine.take_events();
+        assert!(
+            matches!(events.as_slice(), [Event::PresetFailed { path, .. }] if *path == broken),
+            "a refused load should be one failure and no change: {events:?}"
+        );
+        assert_eq!(engine.preset(), Some(good.clone()));
+
+        // A duration is drawn when a preset starts, so the good one goes up
+        // again under a short one. The only other preset in the rotation is
+        // the broken one, so every timed switch from here is refused.
+        engine.send(Command::SetPresetDuration(1.0));
+        engine.send(Command::LoadPreset {
+            path: good.clone(),
+            smooth: false,
+        });
+
+        let mut refused = 0;
+        let mut changed = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while refused < 2 {
+            for event in engine.take_events() {
+                match event {
+                    Event::PresetFailed { path, .. } if path == broken => refused += 1,
+                    Event::PresetFailed { .. } | Event::PresetNote { .. } => {}
+                    Event::PresetChanged(path) => changed.push(path),
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the rotation stopped asking after {refused} refused load(s)"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // A rotation with nothing else to offer goes quiet.
+        std::thread::sleep(Duration::from_millis(600));
+        let later = engine
+            .take_events()
+            .iter()
+            .filter(|event| matches!(event, Event::PresetFailed { .. }))
+            .count();
+        assert!(refused + later <= super::REFUSED_RUN_LIMIT as usize);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(engine.take_events().is_empty());
+
+        assert_eq!(changed, vec![good.clone()], "only the good one ever loaded");
+        assert_eq!(engine.preset(), Some(good));
+    }
+
+    /// Through the real engine: projectM compiles and looks textures up
+    /// inside the load call, so a preset's notes arrive with its change and a
+    /// healthy preset loaded straight after gets none of them.
+    #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "needs a GL driver")]
+    fn a_presets_notes_come_with_its_change_and_stay_off_the_next_preset() {
+        use crate::NoteKind;
+
+        let dir = tempfile::tempdir().unwrap();
+        let clean = dir.path().join("clean.milk");
+        let noted = dir.path().join("noted.milk");
+        preset(&clean);
+        std::fs::write(
+            &noted,
+            "MILKDROP_PRESET_VERSION=201\nPSVERSION=3\nPSVERSION_WARP=3\nPSVERSION_COMP=3\n\
+             [preset00]\nfDecay=0.96\n\
+             warp_1=`sampler sampler_lava;\nwarp_2=`shader_body\nwarp_3=`{\n\
+             warp_4=`ret = tex2D(sampler_main, uv).xyz + tex2D(sampler_lava, uv).xyz;\n\
+             warp_5=`}\n\
+             comp_1=`shader_body\ncomp_2=`{\ncomp_3=`ret = not_hlsl(uv) +;\ncomp_4=`}\n",
+        )
+        .unwrap();
+
+        let engine = Engine::spawn(EngineOptions {
+            feed: Arc::new(rox_viz::AudioFeed::new()),
+            library: PresetLibrary::scan(&[dir.path().to_path_buf()], None),
+            preset: Some(clean.clone()),
+            fps: 60,
+            width: 64,
+            height: 64,
+        });
+        engine.send(Command::SetLocked(true));
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match engine.status() {
+                Status::Running { .. } => break,
+                Status::Failed(message) => {
+                    eprintln!("no usable OpenGL here, skipping: {message}");
+                    return;
+                }
+                Status::Starting => {
+                    assert!(Instant::now() < deadline, "the engine never came up");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        engine.take_events();
+
+        for path in [&noted, &clean] {
+            engine.send(Command::LoadPreset {
+                path: path.clone(),
+                smooth: false,
+            });
+        }
+        std::thread::sleep(Duration::from_millis(400));
+
+        let events: Vec<(std::path::PathBuf, Option<NoteKind>)> = engine
+            .take_events()
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::PresetChanged(path) => Some((path, None)),
+                Event::PresetNote { path, kind, .. } => Some((path, Some(kind))),
+                Event::PresetFailed { .. } => None,
+            })
+            .collect();
+        assert_eq!(
+            events,
+            vec![
+                (noted.clone(), None),
+                (noted.clone(), Some(NoteKind::Texture("lava".into()))),
+                (noted, Some(NoteKind::CompositeShader)),
+                (clean, None),
+            ]
+        );
+    }
+
+    /// A saved preset that no longer loads doesn't leave the idle preset up
+    /// over a library with something in it.
+    #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "needs a GL driver")]
+    fn a_refused_saved_preset_falls_back_to_the_rotation() {
+        let dir = tempfile::tempdir().unwrap();
+        let good = dir.path().join("pack/good.milk");
+        let broken = dir.path().join("elsewhere/broken.milk");
+        preset(&good);
+        touch(&broken);
+
+        let engine = Engine::spawn(EngineOptions {
+            feed: Arc::new(rox_viz::AudioFeed::new()),
+            library: PresetLibrary::scan(&[dir.path().join("pack")], None),
+            preset: Some(broken.clone()),
+            fps: 60,
+            width: 64,
+            height: 64,
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match engine.status() {
+                Status::Running { .. } => break,
+                Status::Failed(message) => {
+                    eprintln!("no usable OpenGL here, skipping: {message}");
+                    return;
+                }
+                Status::Starting => {
+                    assert!(Instant::now() < deadline, "the engine never came up");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+
+        let events = engine.take_events();
+        assert!(
+            matches!(
+                events.as_slice(),
+                [Event::PresetFailed { path, .. }, Event::PresetChanged(up)]
+                    if *path == broken && *up == good
+            ),
+            "the refusal, then the rotation's pick: {events:?}"
+        );
+        assert_eq!(engine.preset(), Some(good));
     }
 }

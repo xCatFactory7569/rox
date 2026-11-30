@@ -7,6 +7,7 @@
 //! `Fractal`, `Dancer`, ...). [`PresetLibrary::folders`] offers those as
 //! [`Rotation`]s.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -30,8 +31,12 @@ pub enum Rotation {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PresetLibrary {
     roots: Vec<PathBuf>,
+    /// One per root, in order: the presets the walk found under it, or None
+    /// for a root that wasn't a folder.
+    counts: Vec<Option<usize>>,
     presets: Vec<PathBuf>,
     textures: Vec<PathBuf>,
+    skipped: Vec<(String, usize)>,
 }
 
 impl PresetLibrary {
@@ -42,18 +47,33 @@ impl PresetLibrary {
     /// Every `textures/` directory found joins the search list after
     /// `textures`: projectM only looks where it's told, and big packs ship
     /// their images inside the pack.
+    ///
+    /// Files that aren't presets are counted by extension for
+    /// [`PresetLibrary::skipped`], so a `.milk2` or a zip dropped in can be
+    /// accounted for where the presets are listed.
     pub fn scan(roots: &[PathBuf], textures: Option<PathBuf>) -> PresetLibrary {
         let mut presets = Vec::new();
         let mut found_textures = Vec::new();
+        let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
+        let mut counts = Vec::with_capacity(roots.len());
         for root in roots {
+            let before = presets.len();
             for entry in WalkDir::new(root).follow_links(false).into_iter().flatten() {
                 let file_type = entry.file_type();
                 if file_type.is_file() && is_preset(entry.path()) {
                     presets.push(entry.into_path());
                 } else if file_type.is_dir() && is_textures_dir(entry.path()) {
                     found_textures.push(entry.into_path());
+                } else if file_type.is_file()
+                    && let Some(kind) = skipped_kind(entry.path(), root)
+                {
+                    *skipped.entry(kind).or_default() += 1;
                 }
             }
+
+            // Counted before the dedup, so each of two overlapping roots
+            // says what's under it.
+            counts.push(root.is_dir().then(|| presets.len() - before));
         }
         presets.sort();
         // Overlapping roots would repeat a preset in the shuffle.
@@ -70,15 +90,29 @@ impl PresetLibrary {
             }
         }
 
+        // Most first, then by name, so the list reads the same every scan.
+        let mut skipped: Vec<(String, usize)> = skipped.into_iter().collect();
+        skipped.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
         PresetLibrary {
             roots: roots.to_vec(),
+            counts,
             presets,
             textures,
+            skipped,
         }
     }
 
     pub fn presets(&self) -> &[PathBuf] {
         &self.presets
+    }
+
+    /// Files under the roots that aren't presets, as a lowercase extension
+    /// and how many, most first. Textures, images, text files and files
+    /// with no extension aren't counted: packs ship those beside their
+    /// presets.
+    pub fn skipped(&self) -> &[(String, usize)] {
+        &self.skipped
     }
 
     /// Fold favorites into the scan: the list is app-wide, but each panel and
@@ -103,6 +137,17 @@ impl PresetLibrary {
 
     pub fn roots(&self) -> &[PathBuf] {
         &self.roots
+    }
+
+    /// Each root with the presets the walk found under it. None for a root
+    /// that wasn't a folder when it was walked: unplugged, renamed, or not
+    /// made yet.
+    pub fn counted_roots(&self) -> Vec<(PathBuf, Option<usize>)> {
+        self.roots
+            .iter()
+            .cloned()
+            .zip(self.counts.iter().copied())
+            .collect()
     }
 
     /// In search order.
@@ -175,6 +220,35 @@ fn is_junk(path: &Path) -> bool {
     };
 
     name == ".DS_Store" || name.starts_with("._")
+}
+
+/// Extensions a pack keeps beside its presets, which nobody expects to see
+/// listed: its textures, its readme, a Windows thumbnail cache.
+const COMPANIONS: &[&str] = &[
+    "bmp", "db", "dds", "diz", "gif", "htm", "html", "ini", "jpeg", "jpg", "log", "md", "nfo",
+    "pdf", "png", "rtf", "tga", "tif", "tiff", "txt", "url", "webp",
+];
+
+/// The extension a non-preset file is counted under, or None for a file
+/// that belongs beside presets.
+fn skipped_kind(path: &Path, root: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    if name.starts_with('.') || is_junk(path) {
+        return None;
+    }
+
+    // Anything under a textures folder is a texture, whatever it's called.
+    let below = path.strip_prefix(root).unwrap_or(path);
+    if below.parent().is_some_and(|parent| {
+        parent
+            .components()
+            .any(|part| is_textures_dir(Path::new(part.as_os_str())))
+    }) {
+        return None;
+    }
+
+    let kind = path.extension()?.to_str()?.to_ascii_lowercase();
+    (!COMPANIONS.contains(&kind.as_str())).then_some(kind)
 }
 
 fn is_textures_dir(path: &Path) -> bool {
@@ -280,6 +354,41 @@ mod tests {
     }
 
     #[test]
+    fn scan_counts_the_files_it_passed_over_by_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        touch(&root.join("a.milk"));
+        touch(&root.join("double.milk2"));
+        touch(&root.join("Pack/other.MILK2"));
+        touch(&root.join("Pack.zip"));
+        touch(&root.join("Pack/bloom.fx"));
+
+        // What a pack ships beside its presets isn't worth a line.
+        touch(&root.join("Pack/README.txt"));
+        touch(&root.join("Pack/LICENSE"));
+        touch(&root.join("Pack/cover.jpg"));
+        touch(&root.join("Pack/textures/noise.raw"));
+        touch(&root.join("Pack/Textures/deep/cells.dat"));
+        touch(&root.join("._a.milk"));
+        touch(&root.join(".hidden.zip"));
+
+        let library = PresetLibrary::scan(&[root.to_path_buf()], None);
+        assert_eq!(library.presets(), &[root.join("a.milk")]);
+        assert_eq!(
+            library.skipped(),
+            &[
+                ("milk2".to_string(), 2),
+                ("fx".to_string(), 1),
+                ("zip".to_string(), 1)
+            ]
+        );
+
+        // A scan that only differs in what it passed over is a new scan.
+        touch(&root.join("more.zip"));
+        assert_ne!(PresetLibrary::scan(&[root.to_path_buf()], None), library);
+    }
+
+    #[test]
     fn scan_sorts_by_path() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -317,6 +426,44 @@ mod tests {
 
         let library = PresetLibrary::scan(&[root.to_path_buf(), root.join("pack")], None);
         assert_eq!(library.presets(), &[root.join("pack/one.milk")]);
+    }
+
+    #[test]
+    fn each_root_says_how_many_presets_are_under_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        touch(&root.join("own/a.milk"));
+        touch(&root.join("pack/one.milk"));
+        touch(&root.join("pack/deep/two.MILK"));
+        touch(&root.join("pack/readme.txt"));
+        fs::create_dir_all(root.join("empty")).unwrap();
+
+        let roots = [
+            root.join("own"),
+            root.join("pack"),
+            root.join("empty"),
+            root.join("unplugged"),
+            root.join("pack/deep"),
+        ];
+        let library = PresetLibrary::scan(&roots, None);
+        assert_eq!(
+            library.counted_roots(),
+            vec![
+                (root.join("own"), Some(1)),
+                (root.join("pack"), Some(2)),
+                (root.join("empty"), Some(0)),
+                (root.join("unplugged"), None),
+                // Inside another root, and still counted as its own.
+                (root.join("pack/deep"), Some(1)),
+            ]
+        );
+        assert_eq!(library.presets().len(), 3);
+
+        // A favorite from outside every root is under none of them.
+        let mut library = library;
+        touch(&root.join("elsewhere/z.milk"));
+        library.extend(&[root.join("elsewhere/z.milk")]);
+        assert_eq!(library.counted_roots()[0], (root.join("own"), Some(1)));
     }
 
     #[test]

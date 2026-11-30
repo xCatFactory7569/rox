@@ -316,6 +316,11 @@ head-piece-tracks = Tracce
 head-piece-time = Durata
 head-piece-spacer = Spaziatore
 head-piece-divider = Divisore
+piece-length-stretch = Esteso
+piece-length-small = Piccolo
+piece-length-medium = Medio
+piece-length-large = Grande
+piece-length-bar = Barra
 head-piece-art = Copertina
 head-unknown = Sconosciuto
 status-item-count = Conteggio
@@ -675,7 +680,7 @@ library-group-search-results = Raggruppa i risultati di ricerca
 library-compact-plays = Ascolti compatti
     .description = La colonna degli ascolti come piccolo conteggio con un trattino accanto
 library-line-height = Altezza riga
-    .description = Una riga di intestazione; i blocchi prendono le righe che servono, indipendenti dalle righe delle tracce
+    .description = Una riga di intestazione; il blocco e la sua copertina crescono con essa, indipendenti dalle righe delle tracce
 library-text-size = Dimensione testo
     .description = Il testo delle righe di intestazione, indipendente dall'altezza della riga, così la copertina cresce da sola
 library-flush-background = Sfondo a filo
@@ -693,13 +698,13 @@ library-stripes = Evidenziazione alternata
     .description = Tinge una riga di traccia su due, così una lista lunga si legge meglio
 library-row-borders = Bordi di riga
     .description = Il filetto sotto ogni riga di traccia
-library-art-description = La tessera delle intestazioni espanse: la copertina, il ritratto dell'artista, o l'immagine del genere
+library-art-description = La tessera delle intestazioni espanse: la copertina, il ritratto dell'artista, o l'immagine del genere. È alta quanto l'intestazione, quindi la dimensionano le righe di intestazione della pagina Layout e l'altezza riga
 library-art-rounding = Arrotondamento copertina
     .description = Arrotonda gli angoli della copertina
 library-art-position = Posizione copertina
     .description = Su quale lato del blocco va la tessera delle intestazioni espanse
 library-art-margin = Margine copertina
-    .description = Rientra la tessera nel blocco; si rimpicciolisce per restare quadrata
+    .description = Rientra la tessera, alta quanto le righe di intestazione; le regola l'altezza riga
 library-circular-portraits = Ritratti circolari
     .description = Raggruppato per artista, arrotonda le tessere al cerchio pieno della parete invece che alla manopola di arrotondamento
 library-genre-face = Immagine del genere
@@ -732,6 +737,8 @@ stations-empty = Trovane una nella directory, oppure tieni la tua lista nelle im
 stations-on-air = In onda
 stations-clocks = Tempo su questo brano e su questa stazione
 stations-homepage = Apri il sito
+stations-copy-url = Copia URL dello stream
+stations-copy-url-count = Copia { $count } URL di stream
 
 ## Station directory
 
@@ -1026,6 +1033,7 @@ settings-audio-transport = Trasporto
 ## Settings: integrations
 settings-integrations-discord-enable = Attiva Rich Presence
     .description = Mostra l'attività di rox su Discord quando la musica suona
+settings-integrations-discord-art-intro = Discord non può mostrare immagini da questo computer, quindi la copertina della scheda viene cercata online dai tag del brano, tramite i servizi in Provider, Copertine. Può essere diversa da quella in rox. Senza una corrispondenza vicina, o con tutti i servizi spenti, la scheda mostra l'icona di rox
 settings-integrations-discord-first-line = Prima riga
     .description = La prima riga della scheda, sotto rox, e ciò che l'elenco dei membri ripete per impostazione predefinita
 settings-integrations-discord-hover-line = Tooltip della copertina
@@ -1223,6 +1231,8 @@ settings-library-write-stored = Scrivi nei file ciò che è salvato
     .description = Le tre impostazioni di salvataggio valgono solo per la prossima scrittura, quindi tutto ciò che è stato salvato prima che una passasse a Tag è ancora solo in rox. Questo scrive nei file stessi i testi, i guadagni, le descrizioni e i tempi che rox ha già, così un altro lettore che legge la cartella li vede. Niente viene ricalcolato
 settings-show-readings = Mostra le letture
     .description = Mettere la lettura romanizzata dopo un nome scritto in una grafia che questo alfabeto non sa pronunciare: 秋ノ風 (Aki no kaze). La lettura è il nome di ordinamento che il valore porta già, quindi un nome senza non mostra nulla e un nome latino non la riceve mai
+settings-track-leading-zero = Zero iniziale nei numeri di traccia
+    .description = Scrivere 01 dove il tag dice 1, nella colonna # della libreria, in Info traccia e ovunque compaia un numero di traccia
 
 ## Settings: MCP
 settings-mcp-client-config = Configurazione client
@@ -2297,6 +2307,14 @@ keymap-rename-track = Rinomina traccia
     .description = Modifica il titolo dell'ultima traccia scelta in un elenco
 keymap-trash-selection = Sposta la selezione nel cestino
     .description = Chiede se spostare nel cestino di sistema i file dei brani scelti per ultimi in un elenco
+keymap-edit-tags = Modifica i tag
+    .description = Apre l'editor dei tag sui brani scelti per ultimi in un elenco
+keymap-play-next = Riproduci dopo
+    .description = Mette i brani scelti per ultimi in un elenco subito dopo quello in riproduzione
+keymap-add-to-queue = Aggiungi alla coda
+    .description = Mette i brani scelti per ultimi in un elenco dietro a quelli già in attesa
+keymap-jump-to-playing = Vai a ciò che è in riproduzione
+    .description = Scorre fino alla traccia in riproduzione. Salta il pannello attivo se può, altrimenti tutti i pannelli della finestra
 keymap-volume-up = Alza il volume
     .description = Alza il volume di un passo
 keymap-volume-down = Abbassa il volume
@@ -2863,9 +2881,11 @@ cover-spin-ramp = Rampa di rotazione
     .description = Quanto ci mette il disco ad arrivare a piena velocità, e a rallentare per inerzia
 cover-spin-speed = Velocità di rotazione
     .description = Velocità piena, in giri al minuto
-cover-stretch = Estendi
-    .description = Riempie il pannello, ignorando le proporzioni dell'immagine
-cover-stretch-to-fill = Estendi per riempire
+cover-fit = Adattamento
+    .description = Adatta mostra l'immagine intera; Ritaglia riempie il pannello e taglia l'eccesso; Estendi lo riempie ignorando le proporzioni
+cover-fit-crop = Ritaglia
+cover-fit-letterbox = Adatta
+cover-fit-stretch = Estendi
 cover-title = Copertina
 cover-preset-turntable = Giradischi
 cover-preset-cd-player = Lettore CD
@@ -3990,8 +4010,6 @@ track-info-track-scrobbles = Scrobble del brano: { $count }
 track-info-scrobble-style-text = Testo
 track-info-scrobble-style-badge = Badge
 track-info-scrobble-style-labelled = Badge con etichetta
-track-info-divider-stretch = Esteso
-track-info-divider-bar = Barra
 track-info-badge-artist = Artista
 track-info-badge-track = Brano
 track-info-row-size = Dimensione riga { $number }
@@ -4286,7 +4304,15 @@ milkdrop-tuning = Regolazioni
 milkdrop-roots = Cartelle dei preset
 milkdrop-add-root = Aggiungi cartella
 milkdrop-remove-root = Rimuovi
-milkdrop-folder = Dove cerca rox
+milkdrop-roots-note = Tutti i pannelli Milkdrop e lo sfondo leggono i preset da queste cartelle. Rimuoverne una la toglie da questo elenco e lascia i suoi file sul disco.
+milkdrop-root-builtin = Cartella di rox
+milkdrop-root-count = { $count ->
+    [one] { $count } preset
+   *[other] { $count } preset
+}
+milkdrop-root-missing = Cartella non trovata
+milkdrop-open-root = Apri
+milkdrop-manage-folders = Gestisci cartelle...
 milkdrop-filter-presets = Filtra i preset
 milkdrop-preset-count = { $count } preset su { $total }
 milkdrop-locked = Blocca il preset
@@ -4367,6 +4393,24 @@ milkdrop-preset-ambient = Ambiente
 milkdrop-preset-party = Festa
 milkdrop-preset-browse = Sfoglia
 milkdrop-preset-low-power = Risparmio
+milkdrop-skipped = { $count ->
+    [one] { $count } file nelle tue cartelle dei preset non è un preset che rox può riprodurre: { $kinds }
+   *[other] { $count } file nelle tue cartelle dei preset non sono preset che rox può riprodurre: { $kinds }
+}
+milkdrop-skipped-archive = Estrai un archivio nella cartella per elencare i preset che contiene.
+milkdrop-empty-picker = rox riproduce i preset Milkdrop, che sono file .milk. Mettili nella cartella dei preset, sciolti o in cartelle loro, oppure aggiungi una cartella dove li tieni già. Compaiono nell'elenco quando torni a questa finestra.
+milkdrop-scanning = Ricerca dei preset...
+milkdrop-preset-failed = { $name } non è stato caricato
+milkdrop-preset-missing = Il file non è più nella sua cartella.
+milkdrop-empty-panel = Ancora nessun preset. Fai clic per aggiungerne.
+milkdrop-note-warp = Il suo shader di warp non si è compilato, quindi gira senza.
+milkdrop-note-composite = Il suo shader composite non si è compilato, quindi gira con uno semplice.
+milkdrop-note-texture = { $count ->
+    [one] Usa una texture chiamata { $names } che non è nella tua cartella delle texture.
+   *[other] Usa texture chiamate { $names } che non sono nella tua cartella delle texture.
+}
+milkdrop-note-texture-where = rox cerca in { $folder } e in ogni cartella chiamata textures dentro le tue cartelle dei preset un file .jpg, .png, .bmp, .tga o .dds con quel nome.
+milkdrop-open-textures = Apri la cartella delle texture
 
 ## Source browser
 
